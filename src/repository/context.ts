@@ -1,0 +1,99 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import fg from "fast-glob";
+
+const INCLUDED_PATTERNS = [
+  "**/*.ts",
+  "**/*.tsx",
+  "**/*.js",
+  "**/*.jsx",
+  "**/*.cs",
+  "**/*.csproj",
+  "**/*.json",
+  "**/*.md",
+  "**/*.yml",
+  "**/*.yaml",
+];
+
+const IGNORED_PATTERNS = [
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/bin/**",
+  "**/obj/**",
+  "**/.git/**",
+  "**/.next/**",
+  "**/coverage/**",
+  "**/*.min.js",
+  "**/package-lock.json",
+];
+
+export interface RepositoryContext {
+  root: string;
+  files: string[];
+  content: string;
+  truncated: boolean;
+}
+
+export async function collectRepositoryContext(
+  repositoryPath: string,
+  maxCharacters: number,
+): Promise<RepositoryContext> {
+  const files = await fg(INCLUDED_PATTERNS, {
+    cwd: repositoryPath,
+    ignore: IGNORED_PATTERNS,
+    onlyFiles: true,
+    unique: true,
+    dot: false,
+  });
+
+  files.sort((left, right) => {
+    return scoreFile(left) - scoreFile(right) || left.localeCompare(right);
+  });
+
+  const sections: string[] = [];
+  const includedFiles: string[] = [];
+  let currentLength = 0;
+  let truncated = false;
+
+  for (const relativePath of files) {
+    const absolutePath = path.join(repositoryPath, relativePath);
+    const content = await fs.readFile(absolutePath, "utf8");
+
+    const section = [
+      `===== FILE: ${relativePath} =====`,
+      content,
+      `===== END FILE: ${relativePath} =====`,
+      "",
+    ].join("\n");
+
+    if (currentLength + section.length > maxCharacters) {
+      truncated = true;
+      continue;
+    }
+
+    sections.push(section);
+    includedFiles.push(relativePath);
+    currentLength += section.length;
+  }
+
+  return {
+    root: repositoryPath,
+    files: includedFiles,
+    content: sections.join("\n"),
+    truncated,
+  };
+}
+
+function scoreFile(file: string): number {
+  const normalized = file.toLowerCase();
+
+  if (normalized === "agents.md") return 0;
+  if (normalized === "package.json") return 1;
+  if (normalized.endsWith(".csproj")) return 2;
+  if (normalized.includes("readme")) return 3;
+  if (normalized.includes("architecture")) return 4;
+  if (normalized.includes("test")) return 20;
+
+  return 10;
+}

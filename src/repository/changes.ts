@@ -23,7 +23,7 @@ export async function applyChanges(
   }
 }
 
-function resolveSafePath(
+export function resolveSafePath(
   repositoryRoot: string,
   requestedPath: string,
 ): string {

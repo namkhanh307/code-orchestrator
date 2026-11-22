@@ -4,6 +4,8 @@ export interface CliExecOptions {
   cwd?: string;
   stdin?: string;
   timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  shell?: boolean;
 }
 
 export interface CliExecResult {
@@ -22,8 +24,9 @@ export const defaultCliRunner: CliRunner = (command, args, options = {}) => {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
+      env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
-      shell: process.platform === "win32",
+      shell: options.shell ?? false,
     });
 
     let stdout = "";

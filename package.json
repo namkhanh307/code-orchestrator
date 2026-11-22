@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "node -e \"import('fast-glob').then(async ({default:fg}) => { const files = await fg('tests/**/*.test.ts'); const {spawnSync} = await import('node:child_process'); const r = spawnSync('npx', ['tsx', '--test', ...files], {stdio:'inherit', shell: process.platform === 'win32'}); process.exit(r.status ?? 1); })\"",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "self-dev": "npm run build && node dist/index.js run"
   },
   "keywords": [],
   "author": "",

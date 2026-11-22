@@ -27,7 +27,7 @@ Configured via JSON (`src/config.ts`), with project config overriding global con
 - `src/orchestrator.ts` — Main `runWorkflow` coordination pipeline
 - `src/agents/` — Role prompts and agent invocations (`planner.ts`, `implementer.ts`, `reviewer.ts`)
 - `src/providers/` — `ModelProvider` interface, `cli-runner.ts`, `factory.ts`, and CLI adapters (`agy-provider.ts`, `copilot-provider.ts`)
-- `src/repository/` — Repository context collection (`context.ts`) and safe file mutations (`changes.ts`)
+- `src/repository/` — Repository context collection (`context.ts`), safe file mutations (`changes.ts`), Git worktree isolation (`worktree.ts`), and deterministic verification (`verify.ts`)
 - `src/schemas/` — `zod` schemas for structured agent outputs (`plan.ts`, `implementation.ts`, `review.ts`)
 - `tests/` — Node built-in test runner unit tests
 - `docs/` — Architecture roadmap, MVP design spec, and phased implementation plans

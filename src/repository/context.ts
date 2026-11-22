@@ -26,6 +26,8 @@ const IGNORED_PATTERNS = [
   "**/coverage/**",
   "**/*.min.js",
   "**/package-lock.json",
+  "**/.worktrees/**",
+  "**/.code-orchestrator/memory.json",
 ];
 
 export interface RepositoryContext {
@@ -86,14 +88,18 @@ export async function collectRepositoryContext(
 }
 
 function scoreFile(file: string): number {
-  const normalized = file.toLowerCase();
+  const normalized = file.replace(/\\/g, "/").toLowerCase();
 
   if (normalized === "agents.md") return 0;
-  if (normalized === "package.json") return 1;
+  if (normalized === "package.json" || normalized === "tsconfig.json") return 1;
   if (normalized.endsWith(".csproj")) return 2;
   if (normalized.includes("readme")) return 3;
   if (normalized.includes("architecture")) return 4;
-  if (normalized.includes("test")) return 20;
+  if (normalized.startsWith("src/")) return 5;
+  if (normalized.startsWith("templates/")) return 8;
+  if (normalized.startsWith("tests/") || normalized.includes("test")) return 12;
+  if (normalized.startsWith("docs/superpowers/plans/")) return 30;
+  if (normalized.startsWith("docs/")) return 22;
 
   return 10;
 }

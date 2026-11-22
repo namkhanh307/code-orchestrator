@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { z } from "zod";
 
 import { AgyCliProvider } from "../../src/providers/agy-provider.js";
@@ -10,20 +12,34 @@ const SampleSchema = z.object({
   steps: z.array(z.string()),
 });
 
-test("AgyCliProvider builds expected agy args and parses JSON output", async () => {
+test("AgyCliProvider passes stdin prompt, isolated cwd, and temp schema file without -p", async () => {
   let capturedCommand = "";
   let capturedArgs: string[] = [];
   let capturedStdin = "";
+  let capturedCwd = "";
+  let schemaPathDuringRun = "";
+  let schemaFileContents = "";
 
   const mockRunner: CliRunner = async (command, args, options) => {
     capturedCommand = command;
     capturedArgs = args;
     capturedStdin = options?.stdin ?? "";
+    capturedCwd = options?.cwd ?? "";
+
+    const schemaIdx = args.indexOf("--json-schema");
+    assert.notEqual(schemaIdx, -1);
+    schemaPathDuringRun = args[schemaIdx + 1] ?? "";
+    schemaFileContents = await fs.readFile(schemaPathDuringRun, "utf8");
+
     return {
       exitCode: 0,
       stdout: JSON.stringify({
-        summary: "Plan ready",
-        steps: ["Step 1"],
+        status: "SUCCESS",
+        structured_output: {
+          summary: "Plan ready",
+          steps: ["Step 1"],
+        },
+        response: "Prose preamble\n{\"summary\":\"Ignored\",\"steps\":[]}",
       }),
       stderr: "",
     };
@@ -38,7 +54,7 @@ test("AgyCliProvider builds expected agy args and parses JSON output", async () 
   });
 
   assert.equal(capturedCommand, "agy");
-  assert.ok(capturedArgs.includes("-p"));
+  assert.equal(capturedArgs.includes("-p"), false);
   assert.ok(capturedArgs.includes("--disable-slash-commands"));
   assert.ok(capturedArgs.includes("--output-format"));
   assert.ok(capturedArgs.includes("json"));
@@ -47,8 +63,16 @@ test("AgyCliProvider builds expected agy args and parses JSON output", async () 
   assert.ok(capturedArgs.includes("--effort"));
   assert.ok(capturedArgs.includes("high"));
   assert.ok(capturedArgs.includes("--json-schema"));
+  assert.equal(path.dirname(schemaPathDuringRun), capturedCwd);
+
+  const parsedSchema = JSON.parse(schemaFileContents) as Record<string, unknown>;
+  assert.equal(parsedSchema.type, "object");
+  assert.match(capturedStdin, /Do not invoke any file, shell, browser, or web tools/);
   assert.match(capturedStdin, /You are a planner\./);
   assert.match(capturedStdin, /Build feature X\./);
+
+  // Temp scratch dir and schema file must be cleaned up after completion
+  await assert.rejects(() => fs.access(schemaPathDuringRun));
 
   assert.equal(result.provider, "agy");
   assert.equal(result.model, "gemini-4-hydrogen");
@@ -58,8 +82,26 @@ test("AgyCliProvider builds expected agy args and parses JSON output", async () 
   });
 });
 
-test("AgyCliProvider unwraps agy envelope when result field is present", async () => {
-  const mockRunner: CliRunner = async () => ({
+test("AgyCliProvider unwraps response JSON block and legacy result envelopes", async () => {
+  const responseRunner: CliRunner = async () => ({
+    exitCode: 0,
+    stdout: JSON.stringify({
+      status: "SUCCESS",
+      response: "Here is the JSON:\n```json\n{\"summary\":\"From response\",\"steps\":[\"A\"]}\n```",
+    }),
+    stderr: "",
+  });
+
+  const providerFromResponse = new AgyCliProvider("gemini-4-hydrogen", "medium", responseRunner);
+  const res1 = await providerFromResponse.generateStructured({
+    schemaName: "sample_plan",
+    schema: SampleSchema,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+  });
+  assert.deepEqual(res1.output, { summary: "From response", steps: ["A"] });
+
+  const legacyRunner: CliRunner = async () => ({
     exitCode: 0,
     stdout: JSON.stringify({
       result: JSON.stringify({ summary: "Wrapped", steps: [] }),
@@ -67,15 +109,37 @@ test("AgyCliProvider unwraps agy envelope when result field is present", async (
     stderr: "",
   });
 
-  const provider = new AgyCliProvider("gemini-4-hydrogen", "medium", mockRunner);
-  const result = await provider.generateStructured({
+  const providerFromLegacy = new AgyCliProvider("gemini-4-hydrogen", "medium", legacyRunner);
+  const res2 = await providerFromLegacy.generateStructured({
     schemaName: "sample_plan",
     schema: SampleSchema,
     systemPrompt: "sys",
     userPrompt: "usr",
   });
+  assert.deepEqual(res2.output, { summary: "Wrapped", steps: [] });
+});
 
-  assert.deepEqual(result.output, { summary: "Wrapped", steps: [] });
+test("AgyCliProvider throws descriptive error on ERROR status envelope", async () => {
+  const mockRunner: CliRunner = async () => ({
+    exitCode: 0,
+    stdout: JSON.stringify({
+      status: "ERROR",
+      error: "Schema validation failed upstream",
+    }),
+    stderr: "",
+  });
+
+  const provider = new AgyCliProvider("gemini-4-hydrogen", "low", mockRunner);
+  await assert.rejects(
+    () =>
+      provider.generateStructured({
+        schemaName: "sample_plan",
+        schema: SampleSchema,
+        systemPrompt: "sys",
+        userPrompt: "usr",
+      }),
+    /agy returned error status for sample_plan: Schema validation failed upstream/,
+  );
 });
 
 test("AgyCliProvider throws when agy exits non-zero", async () => {

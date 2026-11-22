@@ -62,10 +62,29 @@ async function main(): Promise<void> {
 
   const result = await runWorkflow(task);
 
-  console.log("\n========== FINAL REVIEW ==========");
-  console.log(JSON.stringify(result.review, null, 2));
+  console.log("\n========== WORKFLOW SUMMARY ==========");
+  console.log(`Run ID:       ${result.runId}`);
+  console.log(`Branch:       ${result.branch}`);
+  console.log(`Worktree:     ${result.worktreePath}`);
+  if (result.commitHash) {
+    console.log(`Commit:       ${result.commitHash}`);
+  }
+  console.log(`Attempts:     ${result.attempts}`);
+  console.log(`Verification: ${result.verification.allPassed ? "PASSED" : "FAILED"}`);
 
-  if (result.review.decision === "request_changes") {
+  if (result.review) {
+    console.log("\n========== FINAL REVIEW ==========");
+    console.log(JSON.stringify(result.review, null, 2));
+  }
+
+  if (result.verification.allPassed && result.review?.decision === "approve") {
+    console.log("\nNext steps (HITL review):");
+    console.log(`  git diff HEAD..${result.branch}`);
+    console.log(`  git merge --ff-only ${result.branch}`);
+    console.log(`  git worktree remove "${result.worktreePath}"`);
+  }
+
+  if (!result.verification.allPassed || result.review?.decision === "request_changes") {
     process.exitCode = 2;
   }
 }

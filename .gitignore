@@ -33,3 +33,5 @@ coverage/
 
 # Agent
 .agent-runs
+.worktrees/
+.code-orchestrator/memory.json

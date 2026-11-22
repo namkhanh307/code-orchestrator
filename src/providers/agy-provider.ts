@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { toJSONSchema, type z } from "zod";
 
 import { defaultCliRunner, type CliRunner } from "./cli-runner.js";
@@ -22,6 +25,8 @@ export class AgyCliProvider implements ModelProvider {
     const effort = request.effort ?? this.defaultEffort;
 
     const prompt = [
+      "IMPORTANT: Respond ONLY with valid JSON matching the requested schema. Do not invoke any file, shell, browser, or web tools.",
+      "",
       "SYSTEM INSTRUCTIONS:",
       request.systemPrompt,
       "",
@@ -29,39 +34,53 @@ export class AgyCliProvider implements ModelProvider {
       request.userPrompt,
     ].join("\n");
 
-    const args = [
-      "-p",
-      "--disable-slash-commands",
-      "--output-format",
-      "json",
-      "--model",
-      this.model,
-      "--effort",
-      effort,
-      "--json-schema",
-      jsonSchema,
-    ];
+    const scratchDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), "code-orch-agy-"),
+    );
+    const safeName = request.schemaName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const schemaPath = path.join(scratchDir, `${safeName}.schema.json`);
 
-    const execResult = await this.runner("agy", args, { stdin: prompt });
+    try {
+      await fs.writeFile(schemaPath, jsonSchema, "utf8");
 
-    if (execResult.exitCode !== 0) {
-      throw new Error(
-        `agy exited with code ${execResult.exitCode} for ${request.schemaName}: ${execResult.stderr || execResult.stdout}`,
-      );
+      const args = [
+        "--disable-slash-commands",
+        "--output-format",
+        "json",
+        "--model",
+        this.model,
+        "--effort",
+        effort,
+        "--json-schema",
+        schemaPath,
+      ];
+
+      const execResult = await this.runner("agy", args, {
+        cwd: scratchDir,
+        stdin: prompt,
+      });
+
+      if (execResult.exitCode !== 0) {
+        throw new Error(
+          `agy exited with code ${execResult.exitCode} for ${request.schemaName}: ${execResult.stderr || execResult.stdout}`,
+        );
+      }
+
+      const rawText = execResult.stdout.trim();
+      if (!rawText) {
+        throw new Error(`agy returned empty output for ${request.schemaName}.`);
+      }
+
+      const payload = unwrapAgyPayload(rawText, request.schemaName);
+      return {
+        provider: "agy",
+        model: this.model,
+        output: request.schema.parse(payload),
+        rawText,
+      };
+    } finally {
+      await fs.rm(scratchDir, { recursive: true, force: true });
     }
-
-    const rawText = execResult.stdout.trim();
-    if (!rawText) {
-      throw new Error(`agy returned empty output for ${request.schemaName}.`);
-    }
-
-    const payload = unwrapAgyPayload(rawText, request.schemaName);
-    return {
-      provider: "agy",
-      model: this.model,
-      output: request.schema.parse(payload),
-      rawText,
-    };
   }
 }
 
@@ -73,18 +92,58 @@ function unwrapAgyPayload(rawText: string, schemaName: string): unknown {
     throw new Error(`agy returned invalid JSON for ${schemaName}.`);
   }
 
-  if (
-    parsed &&
-    typeof parsed === "object" &&
-    "result" in parsed &&
-    typeof (parsed as { result: unknown }).result === "string"
-  ) {
-    try {
-      return JSON.parse((parsed as { result: string }).result);
-    } catch {
-      return (parsed as { result: string }).result;
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const record = parsed as Record<string, unknown>;
+
+    if (record.status === "ERROR") {
+      const errorDetail =
+        typeof record.error === "string" && record.error.trim().length > 0
+          ? record.error
+          : rawText;
+      throw new Error(
+        `agy returned error status for ${schemaName}: ${errorDetail}`,
+      );
+    }
+
+    if (
+      record.structured_output !== undefined &&
+      record.structured_output !== null
+    ) {
+      return record.structured_output;
+    }
+
+    if (typeof record.response === "string") {
+      return parseEmbeddedJsonString(record.response);
+    }
+
+    if (typeof record.result === "string") {
+      return parseEmbeddedJsonString(record.result);
     }
   }
 
   return parsed;
+}
+
+function parseEmbeddedJsonString(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const fencedMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fencedMatch ? fencedMatch[1].trim() : text;
+
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      const firstBrace = candidate.indexOf("{");
+      const lastBrace = candidate.lastIndexOf("}");
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+          return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+        } catch {
+          // fall through
+        }
+      }
+      return text;
+    }
+  }
 }

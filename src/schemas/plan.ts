@@ -12,6 +12,7 @@ export const TaskPlanSchema = z.object({
   objective: z.string().min(1),
   assumptions: z.array(z.string()),
   risks: z.array(z.string()),
+  selectedSkills: z.array(z.string()),
   steps: z.array(PlanStepSchema).min(1),
   validationCommands: z.array(z.string()),
 });

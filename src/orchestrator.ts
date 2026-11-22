@@ -1,4 +1,5 @@
 import { loadConfig } from "./config.js";
+import { ensureGlobalHome } from "./cli/setup.js";
 
 import { createProviderForRole } from "./providers/factory.js";
 
@@ -8,6 +9,8 @@ import { reviewImplementation } from "./agents/reviewer.js";
 
 import { collectRepositoryContext } from "./repository/context.js";
 import { applyChanges } from "./repository/changes.js";
+
+import { loadSelectedSkills, loadSkillIndex } from "./skills/loader.js";
 
 export interface WorkflowResult {
   task: string;
@@ -19,22 +22,27 @@ export interface WorkflowResult {
 export async function runWorkflow(
   task: string,
 ): Promise<WorkflowResult> {
+  await ensureGlobalHome();
   const config = await loadConfig();
 
   const plannerProvider = createProviderForRole(config.roles.planner);
   const implementerProvider = createProviderForRole(config.roles.implementer);
   const reviewerProvider = createProviderForRole(config.roles.reviewer);
 
-  console.log("\n[1/5] Collecting repository context...");
+  console.log("\n[1/5] Collecting repository context & skills...");
 
-  const initialContext = await collectRepositoryContext(
-    config.repositoryPath,
-    config.maxContextCharacters,
-  );
+  const [initialContext, skillIndex] = await Promise.all([
+    collectRepositoryContext(
+      config.repositoryPath,
+      config.maxContextCharacters,
+    ),
+    loadSkillIndex(config.repositoryPath),
+  ]);
 
   console.log(
     `Collected ${initialContext.files.length} files` +
-      (initialContext.truncated ? " (truncated)" : ""),
+      (initialContext.truncated ? " (truncated)" : "") +
+      `, ${skillIndex.length} skills available`,
   );
 
   console.log(
@@ -45,9 +53,17 @@ export async function runWorkflow(
     plannerProvider,
     task,
     initialContext,
+    skillIndex,
   );
 
   console.log(JSON.stringify(plan, null, 2));
+
+  const activeSkills = await loadSelectedSkills(plan.selectedSkills, skillIndex);
+  if (activeSkills.length > 0) {
+    console.log(
+      `Loaded ${activeSkills.length} skill(s): ${activeSkills.map((s) => s.name).join(", ")}`,
+    );
+  }
 
   console.log(
     `\n[3/5] ${config.roles.implementer.provider} implementer (${config.roles.implementer.model}, effort=${config.roles.implementer.effort}) is creating changes...`,
@@ -58,6 +74,7 @@ export async function runWorkflow(
     task,
     plan,
     initialContext,
+    activeSkills,
   );
 
   console.log(JSON.stringify(implementation, null, 2));
@@ -81,6 +98,7 @@ export async function runWorkflow(
     plan,
     implementation,
     updatedContext.content,
+    activeSkills,
   );
 
   return {

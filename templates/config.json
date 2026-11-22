@@ -1,0 +1,23 @@
+{
+  "roles": {
+    "planner": {
+      "provider": "agy",
+      "model": "gemini-4-hydrogen",
+      "effort": "high"
+    },
+    "implementer": {
+      "provider": "agy",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "retryEffort": "high"
+    },
+    "reviewer": {
+      "provider": "agy",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium"
+    }
+  },
+  "verifyCommands": ["npm run typecheck"],
+  "maxRetries": 3,
+  "maxContextCharacters": 120000
+}

@@ -1,0 +1,4 @@
+{
+  "verifyCommands": ["npm run typecheck"],
+  "maxRetries": 3
+}

@@ -6,6 +6,7 @@ import {
 import type { ModelProvider } from "../providers/provider.js";
 import type { TaskPlan } from "../schemas/plan.js";
 import type { ImplementationResult } from "../schemas/implementation.js";
+import { formatActiveSkills, type LoadedSkill } from "../skills/loader.js";
 
 export async function reviewImplementation(
   provider: ModelProvider,
@@ -13,6 +14,7 @@ export async function reviewImplementation(
   plan: TaskPlan,
   implementation: ImplementationResult,
   updatedRepositoryContext: string,
+  activeSkills: LoadedSkill[] = [],
 ): Promise<CodeReview> {
   const result = await provider.generateStructured({
     schemaName: "code_review",
@@ -21,7 +23,7 @@ export async function reviewImplementation(
     systemPrompt: `
 You are an independent code reviewer.
 
-Review the implementation against the original task and approved plan.
+Review the implementation against the original task, approved plan, and any ACTIVE SKILLS.
 
 Rules:
 - Do not approve merely because the implementer says it is correct.
@@ -38,6 +40,9 @@ ${task}
 
 APPROVED PLAN:
 ${JSON.stringify(plan, null, 2)}
+
+ACTIVE SKILLS:
+${formatActiveSkills(activeSkills)}
 
 IMPLEMENTER REPORT:
 ${JSON.stringify(implementation, null, 2)}

@@ -1,14 +1,19 @@
 import type { z } from "zod";
 
+export type ProviderName = "agy" | "copilot";
+
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface StructuredGenerationRequest<TSchema extends z.ZodType> {
   systemPrompt: string;
   userPrompt: string;
   schemaName: string;
   schema: TSchema;
+  effort?: ReasoningEffort;
 }
 
 export interface ProviderResult<T> {
-  provider: "openai" | "gemini";
+  provider: ProviderName;
   model: string;
   output: T;
   rawText: string;

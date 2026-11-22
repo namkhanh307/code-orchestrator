@@ -1,7 +1,6 @@
-import { config } from "./config.js";
+import { loadConfig } from "./config.js";
 
-import { OpenAIProvider } from "./providers/openai-provider.js";
-import { GeminiProvider } from "./providers/gemini-provider.js";
+import { createProviderForRole } from "./providers/factory.js";
 
 import { createPlan } from "./agents/planner.js";
 import { createImplementation } from "./agents/implementer.js";
@@ -20,20 +19,11 @@ export interface WorkflowResult {
 export async function runWorkflow(
   task: string,
 ): Promise<WorkflowResult> {
-  const plannerProvider = new OpenAIProvider(
-    config.openaiApiKey,
-    config.models.planner,
-  );
+  const config = await loadConfig();
 
-  const implementerProvider = new GeminiProvider(
-    config.geminiApiKey,
-    config.models.implementer,
-  );
-
-  const reviewerProvider = new OpenAIProvider(
-    config.openaiApiKey,
-    config.models.reviewer,
-  );
+  const plannerProvider = createProviderForRole(config.roles.planner);
+  const implementerProvider = createProviderForRole(config.roles.implementer);
+  const reviewerProvider = createProviderForRole(config.roles.reviewer);
 
   console.log("\n[1/5] Collecting repository context...");
 
@@ -47,7 +37,9 @@ export async function runWorkflow(
       (initialContext.truncated ? " (truncated)" : ""),
   );
 
-  console.log("\n[2/5] OpenAI planner is creating a plan...");
+  console.log(
+    `\n[2/5] ${config.roles.planner.provider} planner (${config.roles.planner.model}, effort=${config.roles.planner.effort}) is creating a plan...`,
+  );
 
   const plan = await createPlan(
     plannerProvider,
@@ -57,7 +49,9 @@ export async function runWorkflow(
 
   console.log(JSON.stringify(plan, null, 2));
 
-  console.log("\n[3/5] Gemini implementer is creating changes...");
+  console.log(
+    `\n[3/5] ${config.roles.implementer.provider} implementer (${config.roles.implementer.model}, effort=${config.roles.implementer.effort}) is creating changes...`,
+  );
 
   const implementation = await createImplementation(
     implementerProvider,
@@ -77,7 +71,9 @@ export async function runWorkflow(
     config.maxContextCharacters,
   );
 
-  console.log("\n[5/5] OpenAI reviewer is reviewing...");
+  console.log(
+    `\n[5/5] ${config.roles.reviewer.provider} reviewer (${config.roles.reviewer.model}, effort=${config.roles.reviewer.effort}) is reviewing...`,
+  );
 
   const review = await reviewImplementation(
     reviewerProvider,

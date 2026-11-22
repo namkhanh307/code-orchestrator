@@ -1,31 +1,141 @@
-import "dotenv/config";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
 
-function requireEnvironmentVariable(name: string): string {
-  const value = process.env[name]?.trim();
+const ProviderNameSchema = z.enum(["agy", "copilot"]);
+const EffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
-  if (!value) {
-    throw new Error(`Missing required environment variable: ${name}`);
-  }
+const RoleConfigSchema = z.object({
+  provider: ProviderNameSchema,
+  model: z.string().min(1),
+  effort: EffortSchema.default("medium"),
+  retryEffort: EffortSchema.optional(),
+});
 
-  return value;
+const PartialRoleConfigSchema = RoleConfigSchema.partial();
+
+const ConfigFileSchema = z.object({
+  roles: z
+    .object({
+      planner: PartialRoleConfigSchema.optional(),
+      implementer: PartialRoleConfigSchema.optional(),
+      reviewer: PartialRoleConfigSchema.optional(),
+    })
+    .optional(),
+  verifyCommands: z.array(z.string()).optional(),
+  maxRetries: z.number().int().min(1).max(10).optional(),
+  maxContextCharacters: z.number().int().positive().optional(),
+});
+
+export type RoleConfig = z.infer<typeof RoleConfigSchema>;
+
+export interface OrchestratorConfig {
+  roles: {
+    planner: RoleConfig;
+    implementer: RoleConfig;
+    reviewer: RoleConfig;
+  };
+  verifyCommands: string[];
+  maxRetries: number;
+  maxContextCharacters: number;
+  repositoryPath: string;
 }
 
-export const config = {
-  openaiApiKey: requireEnvironmentVariable("OPENAI_API_KEY"),
-  geminiApiKey: requireEnvironmentVariable("GEMINI_API_KEY"),
-
-  models: {
-    planner: requireEnvironmentVariable("OPENAI_PLANNER_MODEL"),
-    implementer: requireEnvironmentVariable("GEMINI_IMPLEMENTER_MODEL"),
-    reviewer: requireEnvironmentVariable("OPENAI_REVIEWER_MODEL"),
+export const DEFAULT_CONFIG: Omit<OrchestratorConfig, "repositoryPath"> = {
+  roles: {
+    planner: {
+      provider: "agy",
+      model: "gemini-4-hydrogen",
+      effort: "high",
+    },
+    implementer: {
+      provider: "agy",
+      model: "gemini-4-hydrogen",
+      effort: "medium",
+      retryEffort: "high",
+    },
+    reviewer: {
+      provider: "agy",
+      model: "gemini-4-hydrogen",
+      effort: "medium",
+    },
   },
-
-  repositoryPath: path.resolve(
-    process.env.REPOSITORY_PATH?.trim() || process.cwd(),
-  ),
-
-  maxContextCharacters: Number(
-    process.env.MAX_CONTEXT_CHARACTERS || 120_000,
-  ),
+  verifyCommands: ["npm run typecheck"],
+  maxRetries: 3,
+  maxContextCharacters: 120_000,
 };
+
+export interface LoadConfigOptions {
+  globalConfigPath?: string;
+  projectRoot?: string;
+}
+
+export async function loadConfig(
+  options: LoadConfigOptions = {},
+): Promise<OrchestratorConfig> {
+  const repositoryPath = path.resolve(options.projectRoot ?? process.cwd());
+  const globalConfigPath =
+    options.globalConfigPath ??
+    path.join(os.homedir(), ".code-orchestrator", "config.json");
+  const projectConfigPath = path.join(
+    repositoryPath,
+    ".code-orchestrator",
+    "workflow.json",
+  );
+
+  const globalJson = await readOptionalConfigFile(globalConfigPath);
+  const projectJson = await readOptionalConfigFile(projectConfigPath);
+
+  return {
+    roles: {
+      planner: {
+        ...DEFAULT_CONFIG.roles.planner,
+        ...globalJson.roles?.planner,
+        ...projectJson.roles?.planner,
+      },
+      implementer: {
+        ...DEFAULT_CONFIG.roles.implementer,
+        ...globalJson.roles?.implementer,
+        ...projectJson.roles?.implementer,
+      },
+      reviewer: {
+        ...DEFAULT_CONFIG.roles.reviewer,
+        ...globalJson.roles?.reviewer,
+        ...projectJson.roles?.reviewer,
+      },
+    },
+    verifyCommands:
+      projectJson.verifyCommands ??
+      globalJson.verifyCommands ??
+      DEFAULT_CONFIG.verifyCommands,
+    maxRetries:
+      projectJson.maxRetries ??
+      globalJson.maxRetries ??
+      DEFAULT_CONFIG.maxRetries,
+    maxContextCharacters:
+      projectJson.maxContextCharacters ??
+      globalJson.maxContextCharacters ??
+      DEFAULT_CONFIG.maxContextCharacters,
+    repositoryPath,
+  };
+}
+
+async function readOptionalConfigFile(
+  filePath: string,
+): Promise<z.infer<typeof ConfigFileSchema>> {
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    return ConfigFileSchema.parse(JSON.parse(raw));
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return {};
+    }
+    throw error;
+  }
+}

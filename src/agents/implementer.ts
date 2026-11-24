@@ -6,7 +6,7 @@ import {
 import type { ModelProvider, ReasoningEffort } from "../providers/provider.js";
 import type { RepositoryContext } from "../repository/context.js";
 import type { VerificationSummary } from "../repository/verify.js";
-import type { TaskPlan } from "../schemas/plan.js";
+import type { PlanDecision, PlanStep, TaskPlan } from "../schemas/plan.js";
 import type { CodeReview } from "../schemas/review.js";
 import { formatActiveSkills, type LoadedSkill } from "../skills/loader.js";
 
@@ -17,10 +17,25 @@ export interface RepairContext {
   previousReview?: CodeReview;
 }
 
+export interface CompletedStepSummary {
+  stepId: string;
+  commitHash?: string;
+  reviewSummary?: string;
+}
+
+export interface StepImplementContext {
+  activeStep: PlanStep;
+  completedSteps: CompletedStepSummary[];
+  decisions: PlanDecision[];
+  humanNotes: string[];
+}
+
 export interface ImplementOptions {
   activeSkills?: LoadedSkill[];
   repairContext?: RepairContext;
   effort?: ReasoningEffort;
+  stepContext?: StepImplementContext;
+  finalFixupMode?: boolean;
 }
 
 export async function createImplementation(
@@ -34,6 +49,14 @@ export async function createImplementation(
   const repairSection = options.repairContext
     ? formatRepairContext(options.repairContext)
     : "";
+  const scopeSection = options.stepContext
+    ? formatStepContext(options.stepContext)
+    : options.finalFixupMode
+      ? "MODE: FINAL BRANCH REVIEW FIXUP — fix every finding from the final branch review across the repository.\n\n"
+      : "";
+  const stepScopeRule = options.stepContext
+    ? "\n- When an ACTIVE STEP is provided, produce the smallest change scoped STRICTLY to the ACTIVE STEP."
+    : "";
 
   const result = await provider.generateStructured({
     schemaName: "implementation_result",
@@ -46,7 +69,7 @@ You are the implementation agent in a coding workflow.
 Produce the smallest correct change that satisfies the approved plan.
 
 Rules:
-- Follow existing repository conventions and any ACTIVE SKILLS provided.
+- Follow existing repository conventions and any ACTIVE SKILLS provided.${stepScopeRule}
 - Only modify files required by the task.
 - For create and update operations, return the COMPLETE final file content.
 - Never modify .git files.
@@ -54,6 +77,7 @@ Rules:
 - Do not claim tests passed because you cannot execute commands.
 - If PREVIOUS ATTEMPT FEEDBACK is provided, fix every reported verification error and review finding.
 - On retry attempts (when PREVIOUS ATTEMPT FEEDBACK is provided), REPOSITORY CONTEXT reflects the current worktree state; return complete content for files you create or update, and emit explicit "delete" operations for any unwanted files from previous attempts.
+- If a blocking ambiguity makes safe implementation impossible without a human decision, leave changes empty and return blocker: { reason, question }. Do not invent blockers for clear tasks.
 - Put any uncertainty in concerns.
 `.trim(),
 
@@ -61,7 +85,7 @@ Rules:
 ORIGINAL TASK:
 ${task}
 
-APPROVED PLAN:
+${scopeSection}APPROVED PLAN:
 ${JSON.stringify(plan, null, 2)}
 
 ACTIVE SKILLS:
@@ -73,6 +97,41 @@ ${repository.content}
   });
 
   return result.output;
+}
+
+function formatStepContext(stepCtx: StepImplementContext): string {
+  const lines = [
+    "ACTIVE STEP (implement ONLY this step now):",
+    JSON.stringify(stepCtx.activeStep, null, 2),
+    "",
+  ];
+
+  if (stepCtx.completedSteps.length > 0) {
+    lines.push(
+      "COMPLETED PRIOR STEPS (already committed to worktree):",
+      JSON.stringify(stepCtx.completedSteps, null, 2),
+      "",
+    );
+  }
+
+  if (stepCtx.decisions.length > 0) {
+    lines.push(
+      "HUMAN DECISIONS:",
+      JSON.stringify(stepCtx.decisions, null, 2),
+      "",
+    );
+  }
+
+  if (stepCtx.humanNotes.length > 0) {
+    lines.push(
+      "HUMAN NOTES FOR THIS STEP:",
+      ...stepCtx.humanNotes.map((note, index) => `${index + 1}. ${note}`),
+      "",
+    );
+  }
+
+  lines.push("");
+  return lines.join("\n");
 }
 
 function formatRepairContext(repair: RepairContext): string {

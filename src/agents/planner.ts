@@ -1,5 +1,8 @@
 import {
+  ClarificationRoundSchema,
   TaskPlanSchema,
+  type ClarificationRound,
+  type PlanDecision,
   type TaskPlan,
 } from "../schemas/plan.js";
 
@@ -7,11 +10,63 @@ import type { ModelProvider } from "../providers/provider.js";
 import type { RepositoryContext } from "../repository/context.js";
 import type { SkillSummary } from "../skills/loader.js";
 
+export interface CreatePlanOptions {
+  decisions?: PlanDecision[];
+  specContent?: string;
+}
+
+export async function createClarificationQuestions(
+  provider: ModelProvider,
+  task: string,
+  repository: RepositoryContext,
+  options: {
+    priorDecisions?: PlanDecision[];
+    specContent?: string;
+  } = {},
+): Promise<ClarificationRound> {
+  const specSection = options.specContent
+    ? `\nSOURCE SPECIFICATION:\n${options.specContent}\n`
+    : "";
+  const priorDecisionsSection = formatDecisions(options.priorDecisions ?? []);
+
+  const result = await provider.generateStructured({
+    schemaName: "clarification_round",
+    schema: ClarificationRoundSchema,
+
+    systemPrompt: `
+You are a senior software architect conducting a brief pre-implementation clarification pass.
+
+Rules:
+- Only ask questions whose answers materially affect architecture, interfaces, file boundaries, or acceptance criteria.
+- Do not ask trivial questions or questions already answered in the task, specification, or prior decisions.
+- Set needsClarification to false and return an empty questions array when the requirements are clear enough to plan.
+- Return at most 4 concise, high-impact questions with concrete options and a recommendedOption when helpful.
+`.trim(),
+
+    userPrompt: `
+TASK / GOAL:
+${task}
+${specSection}
+PRIOR HUMAN DECISIONS:
+${priorDecisionsSection}
+
+REPOSITORY ROOT:
+${repository.root}
+
+AVAILABLE REPOSITORY CONTEXT:
+${repository.content}
+`.trim(),
+  });
+
+  return result.output;
+}
+
 export async function createPlan(
   provider: ModelProvider,
   task: string,
   repository: RepositoryContext,
   availableSkills: SkillSummary[] = [],
+  options: CreatePlanOptions = {},
 ): Promise<TaskPlan> {
   const skillsCatalog =
     availableSkills.length === 0
@@ -19,6 +74,11 @@ export async function createPlan(
       : availableSkills
           .map((skill) => `- ${skill.name}: ${skill.description}`)
           .join("\n");
+
+  const decisionsSection = formatDecisions(options.decisions ?? []);
+  const specSection = options.specContent
+    ? `\nSOURCE SPECIFICATION:\n${options.specContent}\n`
+    : "";
 
   const result = await provider.generateStructured({
     schemaName: "task_plan",
@@ -28,13 +88,15 @@ export async function createPlan(
 You are the planning agent in a coding workflow.
 
 Your responsibility is to analyze the task and repository context and
-produce a minimal, executable implementation plan.
+produce a minimal, executable step-by-step implementation plan.
 
 Rules:
 - Do not write implementation code.
 - Do not invent files that are not needed.
 - Prefer modifying existing patterns over introducing new abstractions.
-- Include measurable acceptance criteria.
+- Decompose non-trivial work into small, sequentially verifiable steps with explicit dependencies and measurable acceptanceCriteria.
+- Respect all HUMAN DECISIONS and any SOURCE SPECIFICATION provided.
+- Set requiresApproval to true only on high-risk or irreversible milestones.
 - Include validation commands only when they are visible in the repository.
 - Select relevant skill names from AVAILABLE SKILLS in selectedSkills (or [] if none apply).
 - Explicitly state assumptions and risks.
@@ -43,6 +105,9 @@ Rules:
     userPrompt: `
 TASK:
 ${task}
+${specSection}
+HUMAN DECISIONS:
+${decisionsSection}
 
 AVAILABLE SKILLS:
 ${skillsCatalog}
@@ -59,4 +124,16 @@ ${repository.content}
   });
 
   return result.output;
+}
+
+function formatDecisions(decisions: PlanDecision[]): string {
+  if (decisions.length === 0) {
+    return "None";
+  }
+  return decisions
+    .map(
+      (decision, index) =>
+        `${index + 1}. Q: ${decision.question}\n   A: ${decision.answer}`,
+    )
+    .join("\n");
 }

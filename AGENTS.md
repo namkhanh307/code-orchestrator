@@ -11,6 +11,9 @@ Guidance for AI coding agents working in this repository.
 - **Test:** `npm test` (`tsx --test tests/**/*.test.ts`)
 - **Run (dev):** `npm run dev -- "Describe the coding task"`
 - **Run (built):** `npm start -- "Describe the coding task"`
+- **Interactive Plan:** `npm run dev -- plan "Describe goal"` or `npm run dev -- plan --spec path/to/spec.md`
+- **Execute Approved Plan:** `npm run dev -- run --plan .code-orchestrator/plans/<id>.json`
+- **Resume / Status:** `npm run dev -- resume <runId> [--note "..."] [--approve] [--clean-step]` and `npm run dev -- status`
 
 Always run `npm run typecheck` and `npm test` after making code changes.
 
@@ -28,7 +31,9 @@ Configured via JSON (`src/config.ts`), with project config overriding global con
 - `src/agents/` — Role prompts and agent invocations (`planner.ts`, `implementer.ts`, `reviewer.ts`)
 - `src/providers/` — `ModelProvider` interface, `cli-runner.ts`, `factory.ts`, and CLI adapters (`agy-provider.ts`, `copilot-provider.ts`)
 - `src/repository/` — Repository context collection (`context.ts`), safe file mutations (`changes.ts`), Git worktree isolation (`worktree.ts`), and deterministic verification (`verify.ts`)
-- `src/schemas/` — `zod` schemas for structured agent outputs (`plan.ts`, `implementation.ts`, `review.ts`)
+- `src/planning/` — Canonical plan store & topological step ordering (`plan-store.ts`), interactive Q&A (`interview.ts`), Markdown spec compiler (`spec-compiler.ts`)
+- `src/execution/` — Durable run state store (`run-store.ts`) and headless step-by-step checkpoint executor (`step-executor.ts`)
+- `src/schemas/` — `zod` schemas for structured agent outputs (`plan.ts`, `implementation.ts`, `review.ts`, `run-state.ts`)
 - `tests/` — Node built-in test runner unit tests
 - `docs/` — Architecture roadmap, MVP design spec, and phased implementation plans
 

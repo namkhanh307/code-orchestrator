@@ -1,27 +1,37 @@
-import { loadConfig } from "./config.js";
+import { loadConfig, type OrchestratorConfig } from "./config.js";
 import { ensureGlobalHome } from "./cli/setup.js";
-
 import { createProviderForRole } from "./providers/factory.js";
-
 import { createPlan } from "./agents/planner.js";
-import { createImplementation, type RepairContext } from "./agents/implementer.js";
-import { reviewImplementation } from "./agents/reviewer.js";
-
 import { collectRepositoryContext } from "./repository/context.js";
-import { applyChanges } from "./repository/changes.js";
-import { runVerificationCommands, type VerificationSummary } from "./repository/verify.js";
+import type { VerificationSummary } from "./repository/verify.js";
+import { loadSkillIndex } from "./skills/loader.js";
 import {
-  commitWorktreeChanges,
-  createWorktree,
-  getWorktreeDiff,
-} from "./repository/worktree.js";
-
-import { loadSelectedSkills, loadSkillIndex } from "./skills/loader.js";
+  createPlanArtifact,
+  orderPlanSteps,
+  savePlanArtifact,
+} from "./planning/plan-store.js";
+import {
+  runInteractivePlan,
+  type InteractivePlanResult,
+  type PromptIO,
+} from "./planning/interview.js";
+import { compileSpecFileToPlan } from "./planning/spec-compiler.js";
+import { listRunStates, loadRunState } from "./execution/run-store.js";
+import {
+  assertRecursionDepthAllowed,
+  executePlanRun,
+  MAX_RECURSION_DEPTH,
+  RECURSION_DEPTH_ENV,
+  resumePlanRun,
+  type StepExecutionResult,
+  type StepExecutorProviders,
+} from "./execution/step-executor.js";
 import type { CodeReview } from "./schemas/review.js";
 import type { ImplementationResult } from "./schemas/implementation.js";
+import type { TaskPlan } from "./schemas/plan.js";
+import type { RunState } from "./schemas/run-state.js";
 
-export const RECURSION_DEPTH_ENV = "CODE_ORCHESTRATOR_DEPTH";
-export const MAX_RECURSION_DEPTH = 1;
+export { MAX_RECURSION_DEPTH, RECURSION_DEPTH_ENV };
 
 export interface WorkflowResult {
   task: string;
@@ -30,178 +40,166 @@ export interface WorkflowResult {
   worktreePath: string;
   commitHash?: string;
   attempts: number;
-  plan: Awaited<ReturnType<typeof createPlan>>;
+  plan: TaskPlan;
   implementation: ImplementationResult;
   verification: VerificationSummary;
   review?: CodeReview;
+  exitCode?: 0 | 2 | 3;
+  runState?: RunState;
 }
 
 export async function runWorkflow(
   task: string,
+  options: { stepApprovalMode?: boolean } = {},
 ): Promise<WorkflowResult> {
-  const rawDepth = process.env[RECURSION_DEPTH_ENV];
-  const currentDepth = rawDepth ? Number.parseInt(rawDepth, 10) : 0;
-  if (!Number.isNaN(currentDepth) && currentDepth >= MAX_RECURSION_DEPTH) {
-    throw new Error(
-      `Refusing nested orchestrator execution (${RECURSION_DEPTH_ENV}=${currentDepth} >= ${MAX_RECURSION_DEPTH}).`,
-    );
-  }
-
+  assertRecursionDepthAllowed();
   await ensureGlobalHome();
   const config = await loadConfig();
-
-  const plannerProvider = createProviderForRole(config.roles.planner);
-  const implementerProvider = createProviderForRole(config.roles.implementer);
-  const reviewerProvider = createProviderForRole(config.roles.reviewer);
-
-  console.log("\n[1/5] Provisioning worktree & collecting context...");
-
-  const worktree = await createWorktree(config.repositoryPath);
-  console.log(`Worktree: ${worktree.worktreePath} (branch ${worktree.branch})`);
+  const providers = createProviders(config);
 
   const [initialContext, skillIndex] = await Promise.all([
-    collectRepositoryContext(
-      worktree.worktreePath,
-      config.maxContextCharacters,
-    ),
-    loadSkillIndex(worktree.worktreePath),
+    collectRepositoryContext(config.repositoryPath, config.maxContextCharacters),
+    loadSkillIndex(config.repositoryPath),
   ]);
 
-  console.log(
-    `Collected ${initialContext.files.length} files` +
-      (initialContext.truncated ? " (truncated)" : "") +
-      `, ${skillIndex.length} skills available`,
-  );
-
-  console.log(
-    `\n[2/5] ${config.roles.planner.provider} planner (${config.roles.planner.model}, effort=${config.roles.planner.effort}) is creating a plan...`,
-  );
-
-  const plan = await createPlan(
-    plannerProvider,
+  const rawPlan = await createPlan(
+    providers.planner,
     task,
     initialContext,
     skillIndex,
   );
+  const orderedSteps = orderPlanSteps(rawPlan.steps);
+  const planArtifact = createPlanArtifact({
+    taskPlan: { ...rawPlan, steps: orderedSteps },
+    sourceTask: task,
+    status: "approved",
+  });
+  const planPath = await savePlanArtifact(config.repositoryPath, planArtifact);
 
-  console.log(JSON.stringify(plan, null, 2));
+  const execResult = await executePlanRun({
+    config,
+    planPath,
+    providers,
+    stepApprovalMode: options.stepApprovalMode,
+  });
 
-  const activeSkills = await loadSelectedSkills(plan.selectedSkills, skillIndex);
-  if (activeSkills.length > 0) {
-    console.log(
-      `Loaded ${activeSkills.length} skill(s): ${activeSkills.map((s) => s.name).join(", ")}`,
-    );
+  return toWorkflowResult(task, execResult);
+}
+
+export async function runPlanCommand(options: {
+  goal?: string;
+  specPath?: string;
+  io: PromptIO;
+}): Promise<InteractivePlanResult> {
+  await ensureGlobalHome();
+  const config = await loadConfig();
+  const plannerProvider = createProviderForRole(config.roles.planner);
+
+  if (options.specPath) {
+    return compileSpecFileToPlan({
+      projectRoot: config.repositoryPath,
+      specPath: options.specPath,
+      plannerProvider,
+      maxContextCharacters: config.maxContextCharacters,
+      io: options.io,
+    });
   }
 
-  let currentContext = initialContext;
-  let repairContext: RepairContext | undefined;
-  let lastImplementation!: ImplementationResult;
-  let lastVerification!: VerificationSummary;
-  let lastReview: CodeReview | undefined;
-  let attempts = 0;
+  return runInteractivePlan({
+    projectRoot: config.repositoryPath,
+    goal: options.goal ?? "",
+    plannerProvider,
+    maxContextCharacters: config.maxContextCharacters,
+    io: options.io,
+  });
+}
 
-  for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
-    attempts = attempt;
-    if (attempt > 1) {
-      currentContext = await collectRepositoryContext(
-        worktree.worktreePath,
-        config.maxContextCharacters,
-      );
-    }
+export async function runApprovedPlanWorkflow(
+  planPath: string,
+  options: { stepApprovalMode?: boolean } = {},
+): Promise<StepExecutionResult> {
+  assertRecursionDepthAllowed();
+  await ensureGlobalHome();
+  const config = await loadConfig();
+  const providers = createProviders(config);
 
-    const effort =
-      attempt > 1 && config.roles.implementer.retryEffort
-        ? config.roles.implementer.retryEffort
-        : config.roles.implementer.effort;
+  return executePlanRun({
+    config,
+    planPath,
+    providers,
+    stepApprovalMode: options.stepApprovalMode,
+  });
+}
 
-    console.log(
-      `\n[3/5] Attempt ${attempt}/${config.maxRetries}: ${config.roles.implementer.provider} implementer (${config.roles.implementer.model}, effort=${effort})...`,
-    );
+export async function resumeWorkflow(
+  runId: string,
+  options: { note?: string; approve?: boolean; cleanStep?: boolean } = {},
+): Promise<StepExecutionResult> {
+  assertRecursionDepthAllowed();
+  await ensureGlobalHome();
+  const config = await loadConfig();
+  const providers = createProviders(config);
 
-    lastImplementation = await createImplementation(
-      implementerProvider,
-      task,
-      plan,
-      currentContext,
-      { activeSkills, repairContext, effort },
-    );
+  return resumePlanRun({
+    config,
+    runId,
+    providers,
+    note: options.note,
+    approve: options.approve,
+    cleanStep: options.cleanStep,
+  });
+}
 
-    console.log("\n[4/5] Applying changes & running deterministic verification...");
-    await applyChanges(worktree.worktreePath, lastImplementation);
-
-    lastVerification = await runVerificationCommands(
-      worktree.worktreePath,
-      config.verifyCommands,
-      {
-        env: {
-          ...process.env,
-          [RECURSION_DEPTH_ENV]: String(
-            (Number.isNaN(currentDepth) ? 0 : currentDepth) + 1,
-          ),
-        },
-      },
-    );
-
-    const diff = await getWorktreeDiff(worktree.worktreePath);
-
-    if (!lastVerification.allPassed) {
-      const failed = lastVerification.results.find((r) => !r.passed);
-      console.log(`Verification failed on "${failed?.command ?? "unknown"}" (exit ${failed?.exitCode ?? 1}).`);
-      repairContext = {
-        attempt: attempt + 1,
-        gitDiff: diff.diff,
-        verifySummary: lastVerification,
-      };
-      continue;
-    }
-
-    console.log(
-      `\n[5/5] ${config.roles.reviewer.provider} reviewer (${config.roles.reviewer.model}, effort=${config.roles.reviewer.effort}) is reviewing diff...`,
-    );
-
-    lastReview = await reviewImplementation(
-      reviewerProvider,
-      task,
-      plan,
-      lastImplementation,
-      diff.diff,
-      lastVerification,
-      activeSkills,
-    );
-
-    if (lastReview.decision === "approve") {
-      break;
-    }
-
-    console.log("Reviewer requested changes.");
-    repairContext = {
-      attempt: attempt + 1,
-      gitDiff: diff.diff,
-      verifySummary: lastVerification,
-      previousReview: lastReview,
-    };
+export async function getWorkflowStatus(
+  runId?: string,
+): Promise<{ runs: RunState[] }> {
+  const config = await loadConfig();
+  if (runId) {
+    return { runs: [await loadRunState(config.repositoryPath, runId)] };
   }
+  return { runs: await listRunStates(config.repositoryPath) };
+}
 
-  let commitHash: string | undefined;
-  if (lastVerification.allPassed && lastReview?.decision === "approve") {
-    const shortTask = task.replace(/\s+/g, " ").trim().slice(0, 72);
-    const commitResult = await commitWorktreeChanges(
-      worktree.worktreePath,
-      `orchestrator(${worktree.runId}): ${shortTask}`,
-    );
-    commitHash = commitResult.commitHash;
-  }
+function createProviders(config: OrchestratorConfig): StepExecutorProviders {
+  return {
+    planner: createProviderForRole(config.roles.planner),
+    implementer: createProviderForRole(config.roles.implementer),
+    reviewer: createProviderForRole(config.roles.reviewer),
+  };
+}
+
+function toWorkflowResult(
+  task: string,
+  execResult: StepExecutionResult,
+): WorkflowResult {
+  const totalAttempts = execResult.runState.steps.reduce(
+    (sum, step) => sum + step.attempts,
+    0,
+  );
+  const lastCommitted = [...execResult.runState.steps]
+    .reverse()
+    .find((step) => Boolean(step.commitHash));
 
   return {
     task,
-    runId: worktree.runId,
-    branch: worktree.branch,
-    worktreePath: worktree.worktreePath,
-    commitHash,
-    attempts,
-    plan,
-    implementation: lastImplementation,
-    verification: lastVerification,
-    review: lastReview,
+    runId: execResult.runState.runId,
+    branch: execResult.runState.branch,
+    worktreePath: execResult.runState.worktreePath,
+    commitHash: lastCommitted?.commitHash,
+    attempts: Math.max(1, totalAttempts),
+    plan: execResult.plan,
+    implementation: execResult.lastImplementation ?? {
+      summary: execResult.runState.status,
+      changes: [],
+      validationCommands: [],
+      concerns: [],
+    },
+    verification: execResult.lastVerification ?? {
+      allPassed: execResult.exitCode === 0,
+      results: [],
+    },
+    review: execResult.lastReview,
+    exitCode: execResult.exitCode,
+    runState: execResult.runState,
   };
 }

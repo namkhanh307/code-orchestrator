@@ -1,30 +1,47 @@
 #!/usr/bin/env node
+import { parseCliArgs } from "./cli/args.js";
 import { initProject } from "./cli/init.js";
 import { ensureGlobalHome } from "./cli/setup.js";
 import { syncProject } from "./cli/sync.js";
-import { runWorkflow } from "./orchestrator.js";
+import { loadConfig } from "./config.js";
+import { loadRunState } from "./execution/run-store.js";
+import type { StepExecutionResult } from "./execution/step-executor.js";
+import {
+  getWorkflowStatus,
+  resumeWorkflow,
+  runApprovedPlanWorkflow,
+  runPlanCommand,
+  runWorkflow,
+} from "./orchestrator.js";
+import { createTerminalPromptIO } from "./planning/interview.js";
+import { approvePlanArtifact, loadPlanArtifact } from "./planning/plan-store.js";
 
 const USAGE = `
 Usage:
-  code-orchestrator setup                  Initialize ~/.code-orchestrator/ home
-  code-orchestrator init                   Initialize current project (.skills, .code-orchestrator, AGENTS.md)
-  code-orchestrator sync                   Sync updated skills & hooks from ~/.code-orchestrator/
-  code-orchestrator run "<task>"           Run the coding orchestrator workflow
+  code-orchestrator setup                            Initialize ~/.code-orchestrator/ home
+  code-orchestrator init                             Initialize current project (.skills, .code-orchestrator, AGENTS.md)
+  code-orchestrator sync                             Sync updated skills & hooks from ~/.code-orchestrator/
+  code-orchestrator plan "<goal>"                    Interactively clarify and create an execution plan
+  code-orchestrator plan --spec <file.md>            Compile a Markdown spec into an execution plan
+  code-orchestrator run "<task>" [--step-approval]   Run the coding orchestrator workflow
+  code-orchestrator run --plan <file.json>           Execute an approved plan artifact
+  code-orchestrator run --spec <file.md>             Compile a spec and execute the approved plan
+  code-orchestrator resume <runId>                   Resume a paused or failed orchestrator run
+  code-orchestrator status [runId]                   Show status for recent runs or a specific run
 `.trim();
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const command = args[0];
+  const parsed = parseCliArgs(process.argv.slice(2));
 
-  if (!command || command === "--help" || command === "-h") {
+  if (parsed.command === "help") {
     console.log(USAGE);
-    if (!command) {
-      process.exitCode = 1;
+    if (parsed.exitCode !== 0) {
+      process.exitCode = parsed.exitCode;
     }
     return;
   }
 
-  if (command === "setup") {
+  if (parsed.command === "setup") {
     const result = await ensureGlobalHome();
     console.log(`Global home ready at ${result.homeDir}`);
     if (result.seededSkills.length > 0) {
@@ -33,7 +50,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "init") {
+  if (parsed.command === "init") {
     const result = await initProject(process.cwd());
     console.log(`Initialized project at ${result.projectRoot}`);
     console.log(
@@ -42,7 +59,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "sync") {
+  if (parsed.command === "sync") {
     const result = await syncProject(process.cwd());
     console.log(`Synced project at ${result.projectRoot}`);
     console.log(
@@ -51,41 +68,209 @@ async function main(): Promise<void> {
     return;
   }
 
-  const task =
-    command === "run" ? args.slice(1).join(" ").trim() : args.join(" ").trim();
+  if (parsed.command === "status") {
+    const { runs } = await getWorkflowStatus(parsed.runId);
+    if (runs.length === 0) {
+      console.log("No orchestrator runs found in .code-orchestrator/runs/.");
+      return;
+    }
 
-  if (!task) {
-    console.error(USAGE);
-    process.exitCode = 1;
+    for (const run of runs) {
+      console.log(
+        `${run.runId} | ${run.status} | step ${run.currentStepIndex}/${run.steps.length} | ${run.branch}`,
+      );
+      if (parsed.runId) {
+        for (const step of run.steps) {
+          console.log(
+            `  - ${step.stepId}: ${step.status} (attempts=${step.attempts}${step.commitHash ? `, commit=${step.commitHash}` : ""})`,
+          );
+          if (step.blockerQuestion) {
+            console.log(`    Blocker: ${step.blockerQuestion}`);
+          }
+          if (step.lastError) {
+            console.log(`    Error: ${step.lastError}`);
+          }
+        }
+      }
+    }
     return;
   }
 
-  const result = await runWorkflow(task);
-
-  console.log("\n========== WORKFLOW SUMMARY ==========");
-  console.log(`Run ID:       ${result.runId}`);
-  console.log(`Branch:       ${result.branch}`);
-  console.log(`Worktree:     ${result.worktreePath}`);
-  if (result.commitHash) {
-    console.log(`Commit:       ${result.commitHash}`);
-  }
-  console.log(`Attempts:     ${result.attempts}`);
-  console.log(`Verification: ${result.verification.allPassed ? "PASSED" : "FAILED"}`);
-
-  if (result.review) {
-    console.log("\n========== FINAL REVIEW ==========");
-    console.log(JSON.stringify(result.review, null, 2));
+  if (parsed.command === "plan") {
+    const io = createTerminalPromptIO();
+    try {
+      await runPlanCommand({
+        goal: parsed.goal,
+        specPath: parsed.specPath,
+        io,
+      });
+    } finally {
+      io.close?.();
+    }
+    return;
   }
 
-  if (result.verification.allPassed && result.review?.decision === "approve") {
-    console.log("\nNext steps (HITL review):");
-    console.log(`  git diff HEAD..${result.branch}`);
-    console.log(`  git merge --ff-only ${result.branch}`);
-    console.log(`  git worktree remove "${result.worktreePath}"`);
+  if (parsed.command === "resume") {
+    let approve = parsed.approve;
+    if (!approve) {
+      const config = await loadConfig();
+      const runState = await loadRunState(config.repositoryPath, parsed.runId);
+      if (runState.status === "paused_for_approval") {
+        const io = createTerminalPromptIO();
+        try {
+          if (!io.isInteractive) {
+            throw new Error(
+              `Run "${parsed.runId}" is paused for approval. Re-run with --approve in non-interactive environments.`,
+            );
+          }
+          const choice = await io.askChoice(
+            `Run "${parsed.runId}" is paused for approval at step ${runState.currentStepIndex}/${runState.steps.length}. Continue?`,
+            ["approve", "abort"] as const,
+            "approve",
+          );
+          if (choice === "abort") {
+            console.log("Resume aborted.");
+            process.exitCode = 3;
+            return;
+          }
+          approve = true;
+        } finally {
+          io.close?.();
+        }
+      }
+    }
+
+    const res = await resumeWorkflow(parsed.runId, {
+      note: parsed.note,
+      approve,
+      cleanStep: parsed.cleanStep,
+    });
+    printStepExecutionSummary(res);
+    process.exitCode = res.exitCode;
+    return;
   }
 
-  if (!result.verification.allPassed || result.review?.decision === "request_changes") {
+  if (parsed.specPath) {
+    const io = createTerminalPromptIO();
+    let planResult;
+    try {
+      planResult = await runPlanCommand({ specPath: parsed.specPath, io });
+    } finally {
+      io.close?.();
+    }
+
+    if (planResult.action !== "approved" || !planResult.planPath) {
+      process.exitCode = planResult.action === "draft" ? 3 : 0;
+      return;
+    }
+
+    const res = await runApprovedPlanWorkflow(planResult.planPath, {
+      stepApprovalMode: parsed.stepApproval,
+    });
+    printStepExecutionSummary(res);
+    process.exitCode = res.exitCode;
+    return;
+  }
+
+  if (parsed.planPath) {
+    const loaded = await loadPlanArtifact(parsed.planPath);
+    if (loaded.status === "draft") {
+      const io = createTerminalPromptIO();
+      try {
+        if (!io.isInteractive) {
+          throw new Error(
+            `Plan "${parsed.planPath}" is in "draft" status and requires interactive approval before execution.`,
+          );
+        }
+        const choice = await io.askChoice(
+          `Plan "${parsed.planPath}" is a draft (${loaded.steps.length} step(s)). Approve and execute?`,
+          ["approve", "abort"] as const,
+          "approve",
+        );
+        if (choice === "abort") {
+          console.log("Execution aborted.");
+          process.exitCode = 3;
+          return;
+        }
+        await approvePlanArtifact(parsed.planPath);
+      } finally {
+        io.close?.();
+      }
+    }
+
+    const res = await runApprovedPlanWorkflow(parsed.planPath, {
+      stepApprovalMode: parsed.stepApproval,
+    });
+    printStepExecutionSummary(res);
+    process.exitCode = res.exitCode;
+    return;
+  }
+
+  const result = await runWorkflow(parsed.task ?? "", {
+    stepApprovalMode: parsed.stepApproval,
+  });
+
+  if (result.runState) {
+    const exitCode =
+      result.exitCode ?? (result.verification.allPassed ? 0 : 2);
+    printStepExecutionSummary({
+      runState: result.runState,
+      plan: await loadPlanArtifact(result.runState.planPath),
+      exitCode,
+      lastVerification: result.verification,
+      lastReview: result.review,
+    });
+    process.exitCode = exitCode;
+  } else if (
+    !result.verification.allPassed ||
+    result.review?.decision === "request_changes"
+  ) {
     process.exitCode = 2;
+  }
+}
+
+function printStepExecutionSummary(result: StepExecutionResult): void {
+  console.log("\n========== WORKFLOW SUMMARY ==========");
+  console.log(`Run ID:   ${result.runState.runId}`);
+  console.log(`Status:   ${result.runState.status}`);
+  console.log(`Branch:   ${result.runState.branch}`);
+  console.log(`Worktree: ${result.runState.worktreePath}`);
+  console.log(
+    `Progress: ${result.runState.currentStepIndex}/${result.runState.steps.length} step(s)`,
+  );
+
+  if (result.lastReview) {
+    console.log("\n========== FINAL REVIEW ==========");
+    console.log(JSON.stringify(result.lastReview, null, 2));
+  }
+
+  if (result.runState.status === "paused_on_blocker") {
+    const pausedStep = result.runState.steps[result.runState.currentStepIndex];
+    console.log("\nExecution paused on blocker:");
+    if (pausedStep?.blockerQuestion) {
+      console.log(`  Question: ${pausedStep.blockerQuestion}`);
+    }
+    console.log(
+      `  Resume:   code-orchestrator resume ${result.runState.runId} --note "<your answer>"`,
+    );
+  } else if (result.runState.status === "paused_for_approval") {
+    console.log("\nExecution paused for step approval:");
+    console.log(`  Inspect:  git diff HEAD..${result.runState.branch}`);
+    console.log(
+      `  Resume:   code-orchestrator resume ${result.runState.runId} --approve`,
+    );
+  } else if (result.runState.status === "paused_on_failure") {
+    console.log("\nExecution paused on failure:");
+    console.log(`  Status:   code-orchestrator status ${result.runState.runId}`);
+    console.log(`  Retry:    code-orchestrator resume ${result.runState.runId}`);
+    console.log(
+      `  Reset:    code-orchestrator resume ${result.runState.runId} --clean-step`,
+    );
+  } else if (result.runState.status === "completed") {
+    console.log("\nNext steps (HITL review):");
+    console.log(`  git diff HEAD..${result.runState.branch}`);
+    console.log(`  git merge --ff-only ${result.runState.branch}`);
+    console.log(`  git worktree remove "${result.runState.worktreePath}"`);
   }
 }
 

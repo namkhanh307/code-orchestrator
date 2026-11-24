@@ -6,6 +6,8 @@ export const PlanStepSchema = z.object({
   expectedFiles: z.array(z.string()),
   acceptanceCriteria: z.array(z.string()).min(1),
   dependencies: z.array(z.string()),
+  requiresApproval: z.boolean().optional(),
+  verifyCommands: z.array(z.string()).optional(),
 });
 
 export const TaskPlanSchema = z.object({
@@ -17,4 +19,39 @@ export const TaskPlanSchema = z.object({
   validationCommands: z.array(z.string()),
 });
 
+export const PlanDecisionSchema = z.object({
+  question: z.string().min(1),
+  answer: z.string().min(1),
+  decidedAt: z.string().min(1),
+});
+
+export const ClarificationQuestionSchema = z.object({
+  id: z.string().min(1),
+  question: z.string().min(1),
+  options: z.array(z.string().min(1)).optional(),
+  recommendedOption: z.string().min(1).optional(),
+});
+
+export const ClarificationRoundSchema = z.object({
+  needsClarification: z.boolean(),
+  rationale: z.string().min(1),
+  questions: z.array(ClarificationQuestionSchema).max(4),
+});
+
+export const PlanArtifactSchema = TaskPlanSchema.extend({
+  schemaVersion: z.literal(1),
+  id: z.string().min(1),
+  status: z.enum(["draft", "approved"]),
+  sourceTask: z.string().min(1),
+  sourceSpecPath: z.string().optional(),
+  decisions: z.array(PlanDecisionSchema),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+
+export type PlanStep = z.infer<typeof PlanStepSchema>;
 export type TaskPlan = z.infer<typeof TaskPlanSchema>;
+export type PlanDecision = z.infer<typeof PlanDecisionSchema>;
+export type ClarificationQuestion = z.infer<typeof ClarificationQuestionSchema>;
+export type ClarificationRound = z.infer<typeof ClarificationRoundSchema>;
+export type PlanArtifact = z.infer<typeof PlanArtifactSchema>;

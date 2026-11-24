@@ -34,6 +34,16 @@ test("collectRepositoryContext prioritizes src and tests over plan docs and igno
       "utf8",
     );
     await fs.writeFile(
+      path.join(tempRoot, "src", "styles.css"),
+      ".navbar { position: sticky; }\n",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(tempRoot, "src", "styles.scss"),
+      "$brand: red;\n",
+      "utf8",
+    );
+    await fs.writeFile(
       path.join(tempRoot, "tests", "index.test.ts"),
       "import assert from 'node:assert';\n",
       "utf8",
@@ -83,6 +93,8 @@ test("collectRepositoryContext prioritizes src and tests over plan docs and igno
       fullCtx.files.some((file) => file.includes("runs/")),
       false,
     );
+    assert.ok(fullCtx.files.includes("src/styles.css"));
+    assert.ok(fullCtx.files.includes("src/styles.scss"));
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }

@@ -23,3 +23,11 @@ export function getProjectOrchestratorDir(projectRoot: string): string {
 export function getProjectSkillsDir(projectRoot: string): string {
   return path.join(path.resolve(projectRoot), ".skills");
 }
+
+export function getProjectPlansDir(projectRoot: string): string {
+  return path.join(getProjectOrchestratorDir(projectRoot), "plans");
+}
+
+export function getProjectRunsDir(projectRoot: string): string {
+  return path.join(getProjectOrchestratorDir(projectRoot), "runs");
+}

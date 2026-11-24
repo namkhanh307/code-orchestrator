@@ -18,7 +18,7 @@ test("collectRepositoryContext prioritizes src and tests over plan docs and igno
     await fs.mkdir(path.join(tempRoot, ".worktrees", "run-1", "src"), {
       recursive: true,
     });
-    await fs.mkdir(path.join(tempRoot, ".code-orchestrator"), {
+    await fs.mkdir(path.join(tempRoot, ".code-orchestrator", "runs"), {
       recursive: true,
     });
 
@@ -53,6 +53,11 @@ test("collectRepositoryContext prioritizes src and tests over plan docs and igno
       '{"entries":["secret"]}\n',
       "utf8",
     );
+    await fs.writeFile(
+      path.join(tempRoot, ".code-orchestrator", "runs", "run-1.json"),
+      '{"runId":"run-1"}\n',
+      "utf8",
+    );
 
     const truncatedCtx = await collectRepositoryContext(tempRoot, 900);
     assert.equal(truncatedCtx.truncated, true);
@@ -72,6 +77,10 @@ test("collectRepositoryContext prioritizes src and tests over plan docs and igno
     );
     assert.equal(
       fullCtx.files.some((file) => file.includes("memory.json")),
+      false,
+    );
+    assert.equal(
+      fullCtx.files.some((file) => file.includes("runs/")),
       false,
     );
   } finally {

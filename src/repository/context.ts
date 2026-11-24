@@ -28,6 +28,7 @@ const IGNORED_PATTERNS = [
   "**/package-lock.json",
   "**/.worktrees/**",
   "**/.code-orchestrator/memory.json",
+  "**/.code-orchestrator/runs/**",
 ];
 
 export interface RepositoryContext {

@@ -87,16 +87,36 @@ export async function createWorktree(
   };
 }
 
-export async function getWorktreeDiff(
+export async function getHeadCommit(worktreePath: string): Promise<string> {
+  const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], {
+    cwd: worktreePath,
+  });
+  return stdout.trim();
+}
+
+export async function getCurrentBranch(worktreePath: string): Promise<string> {
+  const { stdout } = await execFileAsync(
+    "git",
+    ["rev-parse", "--abbrev-ref", "HEAD"],
+    { cwd: worktreePath },
+  );
+  return stdout.trim();
+}
+
+async function getDiffAgainstTarget(
   worktreePath: string,
-  maxChars = 60_000,
+  baseRef: string | undefined,
+  maxChars: number,
 ): Promise<WorktreeDiff> {
   // Intent-to-add ensures newly created untracked files are included in git diff
   await execFileAsync("git", ["add", "-N", "."], { cwd: worktreePath });
 
+  const statArgs = baseRef ? ["diff", "--stat", baseRef] : ["diff", "--stat"];
+  const diffArgs = baseRef ? ["diff", baseRef] : ["diff"];
+
   const [statRes, diffRes] = await Promise.all([
-    execFileAsync("git", ["diff", "--stat"], { cwd: worktreePath }),
-    execFileAsync("git", ["diff"], {
+    execFileAsync("git", statArgs, { cwd: worktreePath }),
+    execFileAsync("git", diffArgs, {
       cwd: worktreePath,
       maxBuffer: 10 * 1024 * 1024,
     }),
@@ -113,6 +133,36 @@ export async function getWorktreeDiff(
     diff,
     truncated,
   };
+}
+
+export async function getWorktreeDiff(
+  worktreePath: string,
+  maxChars = 60_000,
+): Promise<WorktreeDiff> {
+  return getDiffAgainstTarget(worktreePath, undefined, maxChars);
+}
+
+export async function getBranchDiff(
+  worktreePath: string,
+  baseCommit: string,
+  maxChars = 60_000,
+): Promise<WorktreeDiff> {
+  return getDiffAgainstTarget(worktreePath, baseCommit, maxChars);
+}
+
+export async function resetWorktreeUncommitted(
+  worktreePath: string,
+): Promise<void> {
+  // Clear intent-to-add index entries (e.g. from prior git add -N .) before hard reset so excluded directories like node_modules are not removed
+  await execFileAsync("git", ["reset", "--mixed", "HEAD"], {
+    cwd: worktreePath,
+  });
+  await execFileAsync("git", ["reset", "--hard", "HEAD"], {
+    cwd: worktreePath,
+  });
+  await execFileAsync("git", ["clean", "-fd", "--exclude=node_modules"], {
+    cwd: worktreePath,
+  });
 }
 
 export async function commitWorktreeChanges(

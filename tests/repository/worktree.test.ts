@@ -9,8 +9,12 @@ import { promisify } from "node:util";
 import {
   commitWorktreeChanges,
   createWorktree,
+  getBranchDiff,
+  getCurrentBranch,
+  getHeadCommit,
   getWorktreeDiff,
   removeWorktree,
+  resetWorktreeUncommitted,
 } from "../../src/repository/worktree.js";
 
 const execFileAsync = promisify(execFile);
@@ -101,6 +105,84 @@ test("commitWorktreeChanges commits worktree changes onto agent branch without m
     );
     assert.equal(secondCommit.committed, false);
     assert.equal(secondCommit.commitHash, undefined);
+  } finally {
+    await removeWorktree(handle);
+    await fs.rm(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("getHeadCommit, getCurrentBranch, getBranchDiff, and resetWorktreeUncommitted manage branch diffs and cleanups", async () => {
+  const repoDir = await initTempGitRepo();
+  const handle = await createWorktree(repoDir, "run-branch-reset");
+
+  try {
+    const baseCommit = await getHeadCommit(handle.worktreePath);
+    assert.match(baseCommit, /^[0-9a-f]{40}$/i);
+
+    const branch = await getCurrentBranch(handle.worktreePath);
+    assert.equal(branch, handle.branch);
+
+    await fs.writeFile(
+      path.join(handle.worktreePath, "step1.ts"),
+      "export const step1 = 1;\n",
+      "utf8",
+    );
+    await commitWorktreeChanges(handle.worktreePath, "step 1");
+
+    await fs.writeFile(
+      path.join(handle.worktreePath, "step2.ts"),
+      "export const step2 = 2;\n",
+      "utf8",
+    );
+    await commitWorktreeChanges(handle.worktreePath, "step 2");
+
+    await fs.mkdir(path.join(handle.worktreePath, "node_modules", "pkg"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(handle.worktreePath, "node_modules", "pkg", "index.js"),
+      "module.exports = {};\n",
+      "utf8",
+    );
+
+    await fs.writeFile(
+      path.join(handle.worktreePath, "step1.ts"),
+      "BROKEN EDIT\n",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(handle.worktreePath, "broken-untracked.ts"),
+      "export const broken = true;\n",
+      "utf8",
+    );
+
+    const beforeReset = await getBranchDiff(handle.worktreePath, baseCommit);
+    assert.match(beforeReset.stat, /step1\.ts/);
+    assert.match(beforeReset.stat, /step2\.ts/);
+    assert.match(beforeReset.stat, /broken-untracked\.ts/);
+    assert.match(beforeReset.diff, /BROKEN EDIT/);
+
+    await resetWorktreeUncommitted(handle.worktreePath);
+
+    const restoredStep1 = await fs.readFile(
+      path.join(handle.worktreePath, "step1.ts"),
+      "utf8",
+    );
+    assert.equal(
+      restoredStep1.replace(/\r\n/g, "\n"),
+      "export const step1 = 1;\n",
+    );
+    await assert.rejects(() =>
+      fs.access(path.join(handle.worktreePath, "broken-untracked.ts")),
+    );
+    await fs.access(
+      path.join(handle.worktreePath, "node_modules", "pkg", "index.js"),
+    );
+
+    const afterReset = await getBranchDiff(handle.worktreePath, baseCommit);
+    assert.match(afterReset.stat, /step1\.ts/);
+    assert.match(afterReset.stat, /step2\.ts/);
+    assert.doesNotMatch(afterReset.diff, /BROKEN EDIT/);
   } finally {
     await removeWorktree(handle);
     await fs.rm(repoDir, { recursive: true, force: true });

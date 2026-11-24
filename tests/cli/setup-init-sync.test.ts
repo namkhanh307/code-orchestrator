@@ -56,6 +56,7 @@ test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, and .gitigno
 
   const gitignore = await fs.readFile(path.join(projectDir, ".gitignore"), "utf8");
   assert.match(gitignore, /\.worktrees\//);
+  assert.match(gitignore, /\.code-orchestrator\/runs\//);
 });
 
 test("syncProject updates global skills while preserving project-only skills", async () => {

@@ -65,6 +65,7 @@ export async function initProject(
   );
 
   await ensureGitignoreEntry(resolvedRoot, ".worktrees/");
+  await ensureGitignoreEntry(resolvedRoot, ".code-orchestrator/runs/");
 
   return {
     projectRoot: resolvedRoot,

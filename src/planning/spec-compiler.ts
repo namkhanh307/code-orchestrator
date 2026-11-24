@@ -1,0 +1,35 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import type { ModelProvider } from "../providers/provider.js";
+import {
+  runInteractivePlan,
+  type InteractivePlanResult,
+  type PromptIO,
+} from "./interview.js";
+
+export async function compileSpecFileToPlan(input: {
+  projectRoot: string;
+  specPath: string;
+  plannerProvider: ModelProvider;
+  maxContextCharacters: number;
+  io: PromptIO;
+}): Promise<InteractivePlanResult> {
+  const resolvedSpecPath = path.resolve(input.projectRoot, input.specPath);
+  const specContent = (await fs.readFile(resolvedSpecPath, "utf8")).trim();
+
+  if (!specContent) {
+    throw new Error(`Specification file is empty: ${input.specPath}`);
+  }
+
+  return runInteractivePlan({
+    projectRoot: input.projectRoot,
+    goal: `Implement the specification in ${input.specPath}`,
+    specContent,
+    sourceSpecPath: input.specPath,
+    maxClarificationRounds: 1,
+    plannerProvider: input.plannerProvider,
+    maxContextCharacters: input.maxContextCharacters,
+    io: input.io,
+  });
+}

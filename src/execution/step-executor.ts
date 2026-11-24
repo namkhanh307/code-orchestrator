@@ -227,9 +227,10 @@ async function driveExecutionLoop(input: {
     await saveRunState(config.repositoryPath, runState);
 
     const completedSteps = collectCompletedSteps(runState.steps.slice(0, k));
-    const stepVerifyCommands = step.verifyCommands?.length
-      ? step.verifyCommands
-      : config.verifyCommands;
+    const stepVerifyCommands =
+      step.verifyCommands !== undefined
+        ? step.verifyCommands
+        : config.verifyCommands;
 
     let repairContext: RepairContext | undefined;
     let stepSucceeded = false;
@@ -396,12 +397,17 @@ async function runFinalBranchReview(input: {
   lastVerification?: VerificationSummary;
 }): Promise<StepExecutionResult> {
   const { config, plan, runState, providers, activeSkills, verifyEnv } = input;
+  const finalVerifyCommands =
+    plan.validationCommands.length > 0
+      ? plan.validationCommands
+      : config.verifyCommands;
+
   let lastImplementation = input.lastImplementation;
   let lastVerification =
     input.lastVerification ??
     (await runVerificationCommands(
       runState.worktreePath,
-      config.verifyCommands,
+      finalVerifyCommands,
       { env: verifyEnv },
     ));
   const completedSteps = collectCompletedSteps(runState.steps);
@@ -491,7 +497,7 @@ async function runFinalBranchReview(input: {
     await applyChanges(runState.worktreePath, lastImplementation);
     lastVerification = await runVerificationCommands(
       runState.worktreePath,
-      config.verifyCommands,
+      finalVerifyCommands,
       { env: verifyEnv },
     );
     const combinedDiff = await getBranchDiff(

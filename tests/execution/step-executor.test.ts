@@ -523,3 +523,119 @@ test("executePlanRun pauses on requiresApproval, failure preserves prior commit,
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("a step with verifyCommands: [] skips project-default verification instead of falling back to it", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Add data-only files without any verification step",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "data-only",
+              description: "Create data.json",
+              expectedFiles: ["data.json"],
+              acceptanceCriteria: ["data.json exists"],
+              dependencies: [],
+              verifyCommands: [],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Add data-only files",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implementer = mockProvider(() => ({
+        summary: "Created data.json",
+        changes: [
+          { operation: "create", path: "data.json", content: "{}" },
+        ],
+        validationCommands: [],
+        concerns: [],
+      }));
+      const reviewer = mockProvider(() => ({
+        decision: "approve",
+        summary: "Looks good",
+        findings: [],
+        requirementCoverage: [],
+      }));
+
+      // config.verifyCommands is a command that would FAIL if it ran
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, ['node -e "process.exit(1)"'], 1),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-skip-verify",
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("final branch review uses plan validationCommands instead of failing config.verifyCommands", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Add a data file and verify with a passing command",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "data-only",
+              description: "Create data.json",
+              expectedFiles: ["data.json"],
+              acceptanceCriteria: ["data.json exists"],
+              dependencies: [],
+              verifyCommands: [],
+            },
+          ],
+          validationCommands: ['node -e "process.exit(0)"'],
+        },
+        sourceTask: "Add data file",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implementer = mockProvider(() => ({
+        summary: "Created data.json",
+        changes: [{ operation: "create", path: "data.json", content: "{}" }],
+        validationCommands: [],
+        concerns: [],
+      }));
+      const reviewer = mockProvider(() => ({
+        decision: "approve",
+        summary: "Looks good",
+        findings: [],
+        requirementCoverage: [],
+      }));
+
+      // config.verifyCommands is a FAILING command; plan.validationCommands is passing.
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, ['node -e "process.exit(1)"'], 1),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-final-verify",
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

@@ -13,6 +13,7 @@ import type { SkillSummary } from "../skills/loader.js";
 export interface CreatePlanOptions {
   decisions?: PlanDecision[];
   specContent?: string;
+  memoryContext?: string;
 }
 
 export async function createClarificationQuestions(
@@ -22,10 +23,14 @@ export async function createClarificationQuestions(
   options: {
     priorDecisions?: PlanDecision[];
     specContent?: string;
+    memoryContext?: string;
   } = {},
 ): Promise<ClarificationRound> {
   const specSection = options.specContent
     ? `\nSOURCE SPECIFICATION:\n${options.specContent}\n`
+    : "";
+  const memorySection = options.memoryContext
+    ? `\nPROJECT MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${options.memoryContext}\n`
     : "";
   const priorDecisionsSection = formatDecisions(options.priorDecisions ?? []);
 
@@ -46,7 +51,7 @@ Rules:
     userPrompt: `
 TASK / GOAL:
 ${task}
-${specSection}
+${specSection}${memorySection}
 PRIOR HUMAN DECISIONS:
 ${priorDecisionsSection}
 
@@ -79,6 +84,9 @@ export async function createPlan(
   const specSection = options.specContent
     ? `\nSOURCE SPECIFICATION:\n${options.specContent}\n`
     : "";
+  const memorySection = options.memoryContext
+    ? `\nPROJECT MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${options.memoryContext}\n`
+    : "";
 
   const result = await provider.generateStructured({
     schemaName: "task_plan",
@@ -95,7 +103,10 @@ Rules:
 - Do not invent files that are not needed.
 - Prefer modifying existing patterns over introducing new abstractions.
 - Decompose non-trivial work into small, sequentially verifiable steps with explicit dependencies and measurable acceptanceCriteria.
+- Populate ownedPaths with literal repository-relative file or directory paths (no globs or wildcards) and outOfScope when step boundaries are clear.
+- Scope verifyCommands proportionally to changed behavior and directly affected consumers/contracts rather than running unrelated suites by habit.
 - Respect all HUMAN DECISIONS and any SOURCE SPECIFICATION provided.
+- Treat PROJECT MEMORY strictly as navigation hints; verify claims against current repository source before relying on them.
 - Set requiresApproval to true only on high-risk or irreversible milestones.
 - Include validation commands only when they are visible in the repository.
 - Select relevant skill names from AVAILABLE SKILLS in selectedSkills (or [] if none apply).
@@ -105,7 +116,7 @@ Rules:
     userPrompt: `
 TASK:
 ${task}
-${specSection}
+${specSection}${memorySection}
 HUMAN DECISIONS:
 ${decisionsSection}
 

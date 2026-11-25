@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { pathExists } from "../cli/fs-helpers.js";
+import {
+  pathExists,
+  withFileLock,
+  writeFileAtomic,
+} from "../cli/fs-helpers.js";
 import { getProjectRunsDir } from "../cli/paths.js";
 import type { PlanStep } from "../schemas/plan.js";
 import {
@@ -19,7 +23,12 @@ export interface CreateRunStateInput {
   baseCommit: string;
   orderedSteps: PlanStep[];
   stepApprovalMode: boolean;
+  approvedScopeDigest?: string;
   now?: Date;
+}
+
+export interface SaveRunStateOptions {
+  expectedVersion?: number;
 }
 
 export function getRunStatePath(projectRoot: string, runId: string): string {
@@ -45,6 +54,8 @@ export function createInitialRunState(input: CreateRunStateInput): RunState {
       attempts: 0,
       humanNotes: [],
     })),
+    approvedScopeDigest: input.approvedScopeDigest,
+    version: 0,
     createdAt: timestamp,
     updatedAt: timestamp,
   });
@@ -53,20 +64,49 @@ export function createInitialRunState(input: CreateRunStateInput): RunState {
 export async function saveRunState(
   projectRoot: string,
   state: RunState,
+  options: SaveRunStateOptions = {},
 ): Promise<string> {
   const runsDir = getProjectRunsDir(projectRoot);
-  await fs.mkdir(runsDir, { recursive: true });
+  const filePath = getRunStatePath(projectRoot, state.runId);
+  const lockPath = path.join(runsDir, ".write.lock");
 
-  const validated = RunStateSchema.parse({
-    ...state,
-    updatedAt: new Date().toISOString(),
+  await withFileLock(lockPath, async () => {
+    let baseVersion = state.version ?? 0;
+
+    if (options.expectedVersion !== undefined) {
+      if (await pathExists(filePath)) {
+        const existingRaw = await fs.readFile(filePath, "utf8");
+        const existing = RunStateSchema.parse(JSON.parse(existingRaw));
+        const existingVersion = existing.version ?? 0;
+        if (existingVersion !== options.expectedVersion) {
+          throw new Error(
+            `Run state version conflict for "${state.runId}": expected ${options.expectedVersion}, found ${existingVersion}.`,
+          );
+        }
+        baseVersion = existingVersion;
+      } else if (options.expectedVersion !== 0) {
+        throw new Error(
+          `Run state version conflict for "${state.runId}": expected ${options.expectedVersion}, found none.`,
+        );
+      }
+    }
+
+    const nextVersion = baseVersion + 1;
+    const validated = RunStateSchema.parse({
+      ...state,
+      version: nextVersion,
+      updatedAt: new Date().toISOString(),
+    });
+
+    await writeFileAtomic(
+      filePath,
+      JSON.stringify(validated, null, 2) + "\n",
+    );
+
+    state.version = validated.version;
+    state.updatedAt = validated.updatedAt;
   });
-  const filePath = getRunStatePath(projectRoot, validated.runId);
-  await fs.writeFile(
-    filePath,
-    JSON.stringify(validated, null, 2) + "\n",
-    "utf8",
-  );
+
   return filePath;
 }
 

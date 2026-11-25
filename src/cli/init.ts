@@ -52,6 +52,17 @@ export async function initProject(
     await fs.writeFile(memoryPath, JSON.stringify({ entries: [] }, null, 2) + "\n", "utf8");
   }
 
+  const memoryDir = path.join(projectOrchDir, "memory");
+  await fs.mkdir(path.join(memoryDir, "domains"), { recursive: true });
+  const memoryIndexPath = path.join(memoryDir, "index.json");
+  if (!(await pathExists(memoryIndexPath))) {
+    await fs.writeFile(
+      memoryIndexPath,
+      JSON.stringify({ schemaVersion: 1, domains: [] }, null, 2) + "\n",
+      "utf8",
+    );
+  }
+
   const skillsCopied = await copyDirectoryEntries(
     path.join(homeDir, "skills"),
     projectSkillsDir,

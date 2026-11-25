@@ -5,17 +5,20 @@ import { createPlan } from "./agents/planner.js";
 import { collectRepositoryContext } from "./repository/context.js";
 import type { VerificationSummary } from "./repository/verify.js";
 import { loadSkillIndex } from "./skills/loader.js";
+import { formatMemoryForPrompt, queryMemory } from "./memory/store.js";
 import {
   createPlanArtifact,
   orderPlanSteps,
   savePlanArtifact,
 } from "./planning/plan-store.js";
 import {
+  runHeadlessPlan,
   runInteractivePlan,
+  type HeadlessPlanResult,
   type InteractivePlanResult,
   type PromptIO,
 } from "./planning/interview.js";
-import { compileSpecFileToPlan } from "./planning/spec-compiler.js";
+import { compileSpecFileToPlan, compileSpecToPlanHeadless } from "./planning/spec-compiler.js";
 import { listRunStates, loadRunState } from "./execution/run-store.js";
 import {
   assertRecursionDepthAllowed,
@@ -57,16 +60,19 @@ export async function runWorkflow(
   const config = await loadConfig();
   const providers = createProviders(config);
 
-  const [initialContext, skillIndex] = await Promise.all([
+  const [initialContext, skillIndex, memoryResult] = await Promise.all([
     collectRepositoryContext(config.repositoryPath, config.maxContextCharacters),
     loadSkillIndex(config.repositoryPath),
+    queryMemory(config.repositoryPath, { topic: task }).catch(() => undefined),
   ]);
+  const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
 
   const rawPlan = await createPlan(
     providers.planner,
     task,
     initialContext,
     skillIndex,
+    { memoryContext: memoryContext || undefined },
   );
   const orderedSteps = orderPlanSteps(rawPlan.steps);
   const planArtifact = createPlanArtifact({
@@ -111,6 +117,31 @@ export async function runPlanCommand(options: {
     plannerProvider,
     maxContextCharacters: config.maxContextCharacters,
     io: options.io,
+  });
+}
+
+export async function runPlanCommandHeadless(options: {
+  goal?: string;
+  specPath?: string;
+}): Promise<HeadlessPlanResult> {
+  await ensureGlobalHome();
+  const config = await loadConfig();
+  const plannerProvider = createProviderForRole(config.roles.planner);
+
+  if (options.specPath) {
+    return compileSpecToPlanHeadless({
+      projectRoot: config.repositoryPath,
+      specPath: options.specPath,
+      plannerProvider,
+      maxContextCharacters: config.maxContextCharacters,
+    });
+  }
+
+  return runHeadlessPlan({
+    projectRoot: config.repositoryPath,
+    goal: options.goal ?? "",
+    plannerProvider,
+    maxContextCharacters: config.maxContextCharacters,
   });
 }
 

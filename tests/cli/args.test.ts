@@ -14,10 +14,49 @@ test("parseCliArgs handles setup, init, sync, help, and status commands", () => 
   assert.deepEqual(parseCliArgs(["status"]), {
     command: "status",
     runId: undefined,
+    json: false,
   });
   assert.deepEqual(parseCliArgs(["status", "run-1"]), {
     command: "status",
     runId: "run-1",
+    json: false,
+  });
+});
+
+test("parseCliArgs handles status --json and plan --headless flags", () => {
+  assert.deepEqual(parseCliArgs(["status", "--json"]), {
+    command: "status",
+    runId: undefined,
+    json: true,
+  });
+  assert.deepEqual(parseCliArgs(["status", "run-1", "--json"]), {
+    command: "status",
+    runId: "run-1",
+    json: true,
+  });
+  assert.deepEqual(parseCliArgs(["status", "--json", "run-1"]), {
+    command: "status",
+    runId: "run-1",
+    json: true,
+  });
+
+  assert.deepEqual(parseCliArgs(["plan", "--headless", "Build auth"]), {
+    command: "plan",
+    goal: "Build auth",
+    specPath: undefined,
+    headless: true,
+  });
+  assert.deepEqual(parseCliArgs(["plan", "--spec", "spec.md", "--headless"]), {
+    command: "plan",
+    goal: undefined,
+    specPath: "spec.md",
+    headless: true,
+  });
+  assert.deepEqual(parseCliArgs(["plan", "Build auth"]), {
+    command: "plan",
+    goal: "Build auth",
+    specPath: undefined,
+    headless: false,
   });
 });
 
@@ -26,12 +65,14 @@ test("parseCliArgs handles plan, run, bare fallback, and resume commands", () =>
     command: "plan",
     goal: "Build auth",
     specPath: undefined,
+    headless: false,
   });
 
   assert.deepEqual(parseCliArgs(["plan", "--spec", "spec.md"]), {
     command: "plan",
     goal: undefined,
     specPath: "spec.md",
+    headless: false,
   });
 
   assert.deepEqual(
@@ -100,4 +141,72 @@ test("parseCliArgs rejects invalid combinations, missing arguments, and unknown 
   );
   assert.throws(() => parseCliArgs(["resume"]), /runId/);
   assert.throws(() => parseCliArgs(["run", "--unknown"]), /Unknown flag/);
+});
+
+test("parseCliArgs handles memory query, learn, and verify commands", () => {
+  assert.deepEqual(
+    parseCliArgs(["memory", "query", "area", "isolation", "--limit", "3", "--lesson-limit", "10", "--json"]),
+    {
+      command: "memory",
+      action: "query",
+      topic: "area isolation",
+      limit: 3,
+      lessonLimit: 10,
+      json: true,
+    },
+  );
+
+  assert.deepEqual(
+    parseCliArgs([
+      "memory",
+      "learn",
+      "--domain",
+      "auth",
+      "--id",
+      "token-rule",
+      "--summary",
+      "Validate tokens.",
+      "--source",
+      "src/auth.ts,src/jwt.ts",
+      "--source",
+      "tests/auth.test.ts",
+      "--keyword",
+      "auth",
+      "--path",
+      "src/auth.ts",
+      "--status",
+      "verified",
+      "--evidence",
+      "Checked tests",
+      "--json",
+    ]),
+    {
+      command: "memory",
+      action: "learn",
+      domain: "auth",
+      id: "token-rule",
+      summary: "Validate tokens.",
+      sourceFiles: ["src/auth.ts", "src/jwt.ts", "tests/auth.test.ts"],
+      keywords: ["auth"],
+      paths: ["src/auth.ts"],
+      status: "verified",
+      evidence: "Checked tests",
+      testFilter: undefined,
+      bugRef: undefined,
+      json: true,
+    },
+  );
+
+  assert.deepEqual(parseCliArgs(["memory", "verify"]), {
+    command: "memory",
+    action: "verify",
+    json: false,
+  });
+
+  assert.throws(() => parseCliArgs(["memory"]), /Provide a memory action/);
+  assert.throws(() => parseCliArgs(["memory", "query"]), /Provide a <topic>/);
+  assert.throws(
+    () => parseCliArgs(["memory", "learn", "--domain", "auth"]),
+    /Provide --id/,
+  );
 });

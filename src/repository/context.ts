@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import fg from "fast-glob";
 
+import { isSensitivePath } from "./changes.js";
+
 const INCLUDED_PATTERNS = [
   "**/*.ts",
   "**/*.tsx",
@@ -31,6 +33,7 @@ const IGNORED_PATTERNS = [
   "**/package-lock.json",
   "**/.worktrees/**",
   "**/.code-orchestrator/memory.json",
+  "**/.code-orchestrator/memory/**",
   "**/.code-orchestrator/runs/**",
 ];
 
@@ -51,9 +54,12 @@ export async function collectRepositoryContext(
     onlyFiles: true,
     unique: true,
     dot: false,
+    followSymbolicLinks: false,
   });
 
-  files.sort((left, right) => {
+  const safeFiles = files.filter((relativePath) => !isSensitivePath(relativePath));
+
+  safeFiles.sort((left, right) => {
     return scoreFile(left) - scoreFile(right) || left.localeCompare(right);
   });
 
@@ -62,9 +68,17 @@ export async function collectRepositoryContext(
   let currentLength = 0;
   let truncated = false;
 
-  for (const relativePath of files) {
+  for (const relativePath of safeFiles) {
     const absolutePath = path.join(repositoryPath, relativePath);
+    const stat = await fs.lstat(absolutePath).catch(() => undefined);
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+      continue;
+    }
+
     const content = await fs.readFile(absolutePath, "utf8");
+    if (content.includes("\0")) {
+      continue;
+    }
 
     const section = [
       `===== FILE: ${relativePath} =====`,

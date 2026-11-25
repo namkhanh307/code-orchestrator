@@ -4,7 +4,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { applyChanges, resolveSafePath } from "../../src/repository/changes.js";
+import {
+  ScopeViolationError,
+  applyChanges,
+  isSensitivePath,
+  resolveSafePath,
+} from "../../src/repository/changes.js";
 import type { ImplementationResult } from "../../src/schemas/implementation.js";
 
 test("resolveSafePath resolves valid relative paths, nested paths, and non-.git dotfiles", async () => {
@@ -188,6 +193,89 @@ test("applyChanges rejects unsafe paths without mutating target files", async ()
       /Agents cannot modify the \.git directory/,
     );
     assert.equal(await fs.readFile(gitConfigPath, "utf8"), "original-git-config");
+  } finally {
+    await fs.rm(tempBase, { recursive: true, force: true });
+  }
+});
+
+test("isSensitivePath and resolveSafePath block secrets while allowing templates and normal source", () => {
+  assert.equal(isSensitivePath(".env"), true);
+  assert.equal(isSensitivePath(".env.local"), true);
+  assert.equal(isSensitivePath("server/appsettings.Production.json"), true);
+  assert.equal(isSensitivePath("certs/server.pem"), true);
+  assert.equal(isSensitivePath("keys/id_rsa"), true);
+  assert.equal(isSensitivePath("secrets.json"), true);
+
+  assert.equal(isSensitivePath(".env.example"), false);
+  assert.equal(isSensitivePath("appsettings.example.json"), false);
+  assert.equal(isSensitivePath("src/auth/secret-manager.ts"), false);
+
+  assert.throws(
+    () => resolveSafePath("/tmp/repo", ".env"),
+    /Sensitive files cannot be accessed/,
+  );
+  assert.throws(
+    () => resolveSafePath("/tmp/repo", "C:foo.txt"),
+    /Colon or drive-qualified/,
+  );
+});
+
+test("applyChanges rejects directory junctions and enforces ownedPaths atomically", async () => {
+  const tempBase = await fs.mkdtemp(path.join(os.tmpdir(), "orch-changes-guard-"));
+  const repoRoot = path.join(tempBase, "repo");
+  const externalDir = path.join(tempBase, "outside");
+
+  try {
+    await fs.mkdir(repoRoot, { recursive: true });
+    await fs.mkdir(externalDir, { recursive: true });
+    await fs.symlink(externalDir, path.join(repoRoot, "linked"), "junction");
+
+    await assert.rejects(
+      () =>
+        applyChanges(repoRoot, {
+          summary: "Attempt junction write",
+          changes: [
+            {
+              operation: "create",
+              path: "linked/pwn.txt",
+              content: "nope",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        }),
+      /Linked paths/,
+    );
+    await assert.rejects(() => fs.access(path.join(externalDir, "pwn.txt")));
+
+    // Atomic ownedPaths validation: first file is in-scope, second is out-of-scope -> neither written
+    await assert.rejects(
+      () =>
+        applyChanges(
+          repoRoot,
+          {
+            summary: "Out of scope edit",
+            changes: [
+              {
+                operation: "create",
+                path: "src/allowed.ts",
+                content: "export const ok = true;\n",
+              },
+              {
+                operation: "create",
+                path: "src/forbidden.ts",
+                content: "export const bad = true;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          },
+          { ownedPaths: ["src/allowed.ts"] },
+        ),
+      ScopeViolationError,
+    );
+    await assert.rejects(() => fs.access(path.join(repoRoot, "src", "allowed.ts")));
+    await assert.rejects(() => fs.access(path.join(repoRoot, "src", "forbidden.ts")));
   } finally {
     await fs.rm(tempBase, { recursive: true, force: true });
   }

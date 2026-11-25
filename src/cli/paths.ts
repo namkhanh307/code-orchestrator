@@ -31,3 +31,7 @@ export function getProjectPlansDir(projectRoot: string): string {
 export function getProjectRunsDir(projectRoot: string): string {
   return path.join(getProjectOrchestratorDir(projectRoot), "runs");
 }
+
+export function getProjectMemoryDir(projectRoot: string): string {
+  return path.join(getProjectOrchestratorDir(projectRoot), "memory");
+}

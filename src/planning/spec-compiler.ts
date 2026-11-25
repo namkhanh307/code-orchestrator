@@ -3,7 +3,9 @@ import path from "node:path";
 
 import type { ModelProvider } from "../providers/provider.js";
 import {
+  runHeadlessPlan,
   runInteractivePlan,
+  type HeadlessPlanResult,
   type InteractivePlanResult,
   type PromptIO,
 } from "./interview.js";
@@ -31,5 +33,28 @@ export async function compileSpecFileToPlan(input: {
     plannerProvider: input.plannerProvider,
     maxContextCharacters: input.maxContextCharacters,
     io: input.io,
+  });
+}
+
+export async function compileSpecToPlanHeadless(input: {
+  projectRoot: string;
+  specPath: string;
+  plannerProvider: ModelProvider;
+  maxContextCharacters: number;
+}): Promise<HeadlessPlanResult> {
+  const resolvedSpecPath = path.resolve(input.projectRoot, input.specPath);
+  const specContent = (await fs.readFile(resolvedSpecPath, "utf8")).trim();
+
+  if (!specContent) {
+    throw new Error(`Specification file is empty: ${input.specPath}`);
+  }
+
+  return runHeadlessPlan({
+    projectRoot: input.projectRoot,
+    goal: `Implement the specification in ${input.specPath}`,
+    specContent,
+    sourceSpecPath: input.specPath,
+    plannerProvider: input.plannerProvider,
+    maxContextCharacters: input.maxContextCharacters,
   });
 }

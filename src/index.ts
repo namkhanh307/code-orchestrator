@@ -7,14 +7,25 @@ import { loadConfig } from "./config.js";
 import { loadRunState } from "./execution/run-store.js";
 import type { StepExecutionResult } from "./execution/step-executor.js";
 import {
+  formatMemoryForPrompt,
+  learnMemory,
+  queryMemory,
+  verifyMemory,
+} from "./memory/store.js";
+import {
   getWorkflowStatus,
   resumeWorkflow,
   runApprovedPlanWorkflow,
   runPlanCommand,
+  runPlanCommandHeadless,
   runWorkflow,
 } from "./orchestrator.js";
 import { createTerminalPromptIO } from "./planning/interview.js";
-import { approvePlanArtifact, loadPlanArtifact } from "./planning/plan-store.js";
+import {
+  approvePlanArtifact,
+  computePlanScopeDigest,
+  loadPlanArtifact,
+} from "./planning/plan-store.js";
 
 const USAGE = `
 Usage:
@@ -28,6 +39,9 @@ Usage:
   code-orchestrator run --spec <file.md>             Compile a spec and execute the approved plan
   code-orchestrator resume <runId>                   Resume a paused or failed orchestrator run
   code-orchestrator status [runId]                   Show status for recent runs or a specific run
+  code-orchestrator memory query "<topic>"           Query source-backed project memory
+  code-orchestrator memory learn --domain ...        Record a candidate or verified memory lesson
+  code-orchestrator memory verify                    Validate memory schemas, references, and freshness
 `.trim();
 
 async function main(): Promise<void> {
@@ -68,8 +82,75 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (parsed.command === "memory") {
+    const projectRoot = process.cwd();
+    if (parsed.action === "query") {
+      const result = await queryMemory(projectRoot, {
+        topic: parsed.topic,
+        maxDomains: parsed.limit,
+        maxLessonsPerDomain: parsed.lessonLimit,
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      const formatted = formatMemoryForPrompt(result);
+      console.log(formatted || "NO MATCH");
+      return;
+    }
+
+    if (parsed.action === "learn") {
+      const result = await learnMemory(projectRoot, {
+        domain: parsed.domain,
+        id: parsed.id,
+        summary: parsed.summary,
+        sourceFiles: parsed.sourceFiles,
+        keywords: parsed.keywords,
+        paths: parsed.paths,
+        status: parsed.status,
+        evidence: parsed.evidence,
+        testFilter: parsed.testFilter,
+        bugRef: parsed.bugRef,
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(
+          `Saved ${result.lesson.status} lesson "${result.lesson.id}" in ${result.domainPath}`,
+        );
+      }
+      return;
+    }
+
+    const verifyResult = await verifyMemory(projectRoot);
+    if (parsed.json) {
+      console.log(JSON.stringify(verifyResult, null, 2));
+    } else {
+      console.log(
+        `Memory verify: domains=${verifyResult.totalDomains}, lessons=${verifyResult.totalLessons}, errors=${verifyResult.errors.length}, missingRefs=${verifyResult.missingReferences.length}, stale=${verifyResult.staleLessons.length}`,
+      );
+      for (const err of verifyResult.errors) {
+        console.error(`  ERROR: ${err}`);
+      }
+      for (const ref of verifyResult.missingReferences) {
+        console.error(`  MISSING REF: ${ref}`);
+      }
+      for (const stale of verifyResult.staleLessons) {
+        console.warn(
+          `  STALE: ${stale.domain}/${stale.lessonId} (${stale.files.filter((f) => f.state !== "unchanged").map((f) => `${f.path}:${f.state}`).join(", ")})`,
+        );
+      }
+    }
+    process.exitCode = verifyResult.exitCode;
+    return;
+  }
+
   if (parsed.command === "status") {
     const { runs } = await getWorkflowStatus(parsed.runId);
+    if (parsed.json) {
+      console.log(JSON.stringify(runs, null, 2));
+      return;
+    }
     if (runs.length === 0) {
       console.log("No orchestrator runs found in .code-orchestrator/runs/.");
       return;
@@ -97,6 +178,26 @@ async function main(): Promise<void> {
   }
 
   if (parsed.command === "plan") {
+    if (parsed.headless) {
+      const result = await runPlanCommandHeadless({
+        goal: parsed.goal,
+        specPath: parsed.specPath,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            planPath: result.planPath,
+            planId: result.plan.id,
+            status: result.plan.status,
+            stepCount: result.plan.steps.length,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
     const io = createTerminalPromptIO();
     try {
       await runPlanCommand({
@@ -115,16 +216,25 @@ async function main(): Promise<void> {
     if (!approve) {
       const config = await loadConfig();
       const runState = await loadRunState(config.repositoryPath, parsed.runId);
-      if (runState.status === "paused_for_approval") {
+      const plan = await loadPlanArtifact(runState.planPath);
+      const scopeDrifted = Boolean(
+        runState.approvedScopeDigest &&
+          computePlanScopeDigest(plan) !== runState.approvedScopeDigest,
+      );
+
+      if (runState.status === "paused_for_approval" || scopeDrifted) {
+        const reason = scopeDrifted
+          ? `Plan "${plan.id}" scope changed since approval.`
+          : `Run "${parsed.runId}" is paused for approval at step ${runState.currentStepIndex}/${runState.steps.length}.`;
         const io = createTerminalPromptIO();
         try {
           if (!io.isInteractive) {
             throw new Error(
-              `Run "${parsed.runId}" is paused for approval. Re-run with --approve in non-interactive environments.`,
+              `${reason} Re-run with --approve in non-interactive environments.`,
             );
           }
           const choice = await io.askChoice(
-            `Run "${parsed.runId}" is paused for approval at step ${runState.currentStepIndex}/${runState.steps.length}. Continue?`,
+            `${reason} Continue?`,
             ["approve", "abort"] as const,
             "approve",
           );

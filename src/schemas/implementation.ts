@@ -29,6 +29,7 @@ export const ImplementationResultSchema = z.object({
   changes: z.array(FileChangeSchema),
   validationCommands: z.array(z.string()),
   concerns: z.array(z.string()),
+  rootCauseReassessment: z.string().min(1).optional(),
   blocker: ImplementationBlockerSchema.optional(),
 });
 

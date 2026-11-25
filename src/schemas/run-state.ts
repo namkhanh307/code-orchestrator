@@ -28,6 +28,8 @@ export const StepRunRecordSchema = z.object({
   blockerQuestion: z.string().optional(),
   humanNotes: z.array(z.string()),
   reviewSummary: z.string().optional(),
+  reassessmentRequired: z.boolean().optional(),
+  reassessmentSummary: z.string().optional(),
 });
 
 export const RunStateSchema = z.object({
@@ -43,6 +45,8 @@ export const RunStateSchema = z.object({
   currentStepIndex: z.number().int().min(0),
   steps: z.array(StepRunRecordSchema),
   finalReview: CodeReviewSchema.optional(),
+  approvedScopeDigest: z.string().regex(/^[A-F0-9]{64}$/).optional(),
+  version: z.number().int().min(0).optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });

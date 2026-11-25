@@ -23,9 +23,11 @@ import {
   resetWorktreeUncommitted,
 } from "../repository/worktree.js";
 import {
+  computePlanScopeDigest,
   loadPlanArtifact,
   orderPlanSteps,
   savePlanArtifact,
+  validateStepOwnedPaths,
 } from "../planning/plan-store.js";
 import type { ImplementationResult } from "../schemas/implementation.js";
 import type { PlanArtifact, PlanStep } from "../schemas/plan.js";
@@ -92,6 +94,9 @@ export async function executePlanRun(input: {
   }
 
   const orderedSteps = orderPlanSteps(plan.steps);
+  validateStepOwnedPaths(orderedSteps);
+  const approvedScopeDigest = computePlanScopeDigest(plan);
+
   const worktree = await createWorktree(input.config.repositoryPath, input.runId);
   const baseCommit = await getHeadCommit(worktree.worktreePath);
 
@@ -104,6 +109,7 @@ export async function executePlanRun(input: {
     baseCommit,
     orderedSteps,
     stepApprovalMode: input.stepApprovalMode ?? false,
+    approvedScopeDigest,
   });
   await saveRunState(input.config.repositoryPath, runState);
 
@@ -153,6 +159,21 @@ export async function resumePlanRun(input: {
 
   const plan = await loadPlanArtifact(runState.planPath);
   const orderedSteps = orderPlanSteps(plan.steps);
+  validateStepOwnedPaths(orderedSteps);
+  const currentScopeDigest = computePlanScopeDigest(plan);
+
+  if (
+    runState.approvedScopeDigest &&
+    currentScopeDigest !== runState.approvedScopeDigest
+  ) {
+    if (!input.approve) {
+      throw new Error(
+        `Plan "${plan.id}" scope changed since approval (approved=${runState.approvedScopeDigest.slice(0, 12)}, current=${currentScopeDigest.slice(0, 12)}). Re-run with --approve to accept the revised scope.`,
+      );
+    }
+    runState.approvedScopeDigest = currentScopeDigest;
+  }
+
   const previousStatus = runState.status;
   runState = syncRunStateSteps(runState, orderedSteps);
 
@@ -180,6 +201,7 @@ export async function resumePlanRun(input: {
     activeRecord.status = "pending";
     activeRecord.attempts = 0;
     activeRecord.blockerQuestion = undefined;
+    activeRecord.reassessmentRequired = false;
   }
 
   runState.status = "running";
@@ -237,6 +259,16 @@ async function driveExecutionLoop(input: {
 
     for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
       stepRecord.attempts = attempt;
+      const requireReassessment =
+        attempt >= 3 || stepRecord.reassessmentRequired === true;
+
+      if (repairContext) {
+        repairContext = {
+          ...repairContext,
+          requireRootCauseReassessment: requireReassessment,
+        };
+      }
+
       const effort =
         attempt > 1 && config.roles.implementer.retryEffort
           ? config.roles.implementer.retryEffort
@@ -265,6 +297,11 @@ async function driveExecutionLoop(input: {
         },
       );
 
+      if (lastImplementation.rootCauseReassessment) {
+        stepRecord.reassessmentSummary = lastImplementation.rootCauseReassessment;
+        stepRecord.reassessmentRequired = false;
+      }
+
       if (lastImplementation.blocker) {
         stepRecord.status = "paused";
         stepRecord.blockerQuestion = lastImplementation.blocker.question;
@@ -281,7 +318,28 @@ async function driveExecutionLoop(input: {
         };
       }
 
-      await applyChanges(runState.worktreePath, lastImplementation);
+      try {
+        await applyChanges(runState.worktreePath, lastImplementation, {
+          ownedPaths: step.ownedPaths,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        stepRecord.lastError = message;
+        if (attempt >= 2) {
+          stepRecord.reassessmentRequired = true;
+        }
+        await saveRunState(config.repositoryPath, runState);
+        const currentDiff = await getWorktreeDiff(runState.worktreePath);
+        repairContext = {
+          attempt: attempt + 1,
+          gitDiff: currentDiff.diff,
+          scopeError: message,
+          requireRootCauseReassessment:
+            attempt + 1 >= 3 || stepRecord.reassessmentRequired === true,
+        };
+        continue;
+      }
+
       lastVerification = await runVerificationCommands(
         runState.worktreePath,
         stepVerifyCommands,
@@ -292,13 +350,19 @@ async function driveExecutionLoop(input: {
       if (!lastVerification.allPassed) {
         const failed = lastVerification.results.find((r) => !r.passed);
         stepRecord.lastError = failed
-          ? `Verification command "${failed.command}" failed (exit ${failed.exitCode}).`
+          ? failed.failureReason ??
+            `Verification command "${failed.command}" failed (exit ${failed.exitCode}).`
           : "Verification failed.";
+        if (attempt >= 2) {
+          stepRecord.reassessmentRequired = true;
+        }
         await saveRunState(config.repositoryPath, runState);
         repairContext = {
           attempt: attempt + 1,
           gitDiff: stepDiff.diff,
           verifySummary: lastVerification,
+          requireRootCauseReassessment:
+            attempt + 1 >= 3 || stepRecord.reassessmentRequired === true,
         };
         continue;
       }
@@ -327,6 +391,7 @@ async function driveExecutionLoop(input: {
         stepRecord.reviewSummary = lastReview.summary;
         stepRecord.lastError = undefined;
         stepRecord.blockerQuestion = undefined;
+        stepRecord.reassessmentRequired = false;
         runState.currentStepIndex = k + 1;
         await saveRunState(config.repositoryPath, runState);
         stepSucceeded = true;
@@ -334,12 +399,17 @@ async function driveExecutionLoop(input: {
       }
 
       stepRecord.lastError = `Reviewer requested changes: ${lastReview.summary}`;
+      if (attempt >= 2) {
+        stepRecord.reassessmentRequired = true;
+      }
       await saveRunState(config.repositoryPath, runState);
       repairContext = {
         attempt: attempt + 1,
         gitDiff: stepDiff.diff,
         verifySummary: lastVerification,
         previousReview: lastReview,
+        requireRootCauseReassessment:
+          attempt + 1 >= 3 || stepRecord.reassessmentRequired === true,
       };
     }
 
@@ -474,7 +544,10 @@ async function runFinalBranchReview(input: {
       repoContext,
       {
         activeSkills,
-        repairContext,
+        repairContext: {
+          ...repairContext,
+          requireRootCauseReassessment: attempt >= 3,
+        },
         effort,
         finalFixupMode: true,
       },
@@ -510,6 +583,7 @@ async function runFinalBranchReview(input: {
         attempt: attempt + 1,
         gitDiff: combinedDiff.diff,
         verifySummary: lastVerification,
+        requireRootCauseReassessment: attempt + 1 >= 3,
       };
       continue;
     }
@@ -546,6 +620,7 @@ async function runFinalBranchReview(input: {
       gitDiff: combinedDiff.diff,
       verifySummary: lastVerification,
       previousReview: lastReview,
+      requireRootCauseReassessment: attempt + 1 >= 3,
     };
   }
 

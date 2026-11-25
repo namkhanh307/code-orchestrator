@@ -3,7 +3,7 @@ export type ParsedCliCommand =
   | { command: "setup" }
   | { command: "init" }
   | { command: "sync" }
-  | { command: "plan"; goal?: string; specPath?: string }
+  | { command: "plan"; goal?: string; specPath?: string; headless: boolean }
   | {
       command: "run";
       task?: string;
@@ -18,7 +18,31 @@ export type ParsedCliCommand =
       approve: boolean;
       cleanStep: boolean;
     }
-  | { command: "status"; runId?: string };
+  | { command: "status"; runId?: string; json: boolean }
+  | {
+      command: "memory";
+      action: "query";
+      topic: string;
+      limit?: number;
+      lessonLimit?: number;
+      json: boolean;
+    }
+  | {
+      command: "memory";
+      action: "learn";
+      domain: string;
+      id: string;
+      summary: string;
+      sourceFiles: string[];
+      keywords: string[];
+      paths: string[];
+      status: "candidate" | "verified" | "historical";
+      evidence?: string;
+      testFilter?: string;
+      bugRef?: string;
+      json: boolean;
+    }
+  | { command: "memory"; action: "verify"; json: boolean };
 
 export function parseCliArgs(argv: string[]): ParsedCliCommand {
   if (argv.length === 0) {
@@ -43,11 +67,28 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   }
 
   if (head === "status") {
-    return { command: "status", runId: argv[1] };
+    let runId: string | undefined;
+    let json = false;
+    for (let i = 1; i < argv.length; i++) {
+      const token = argv[i]!;
+      if (token === "--json") {
+        json = true;
+      } else if (token.startsWith("--")) {
+        throw new Error(`Unknown flag for status: ${token}`);
+      } else {
+        runId = token;
+      }
+    }
+    return { command: "status", runId, json };
+  }
+
+  if (head === "memory") {
+    return parseMemoryArgs(argv.slice(1));
   }
 
   if (head === "plan") {
     let specPath: string | undefined;
+    let headless = false;
     const goalParts: string[] = [];
 
     for (let i = 1; i < argv.length; i++) {
@@ -55,6 +96,8 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
       if (token === "--spec") {
         specPath = takeFlagValue(argv, i, "--spec");
         i++;
+      } else if (token === "--headless") {
+        headless = true;
       } else if (token.startsWith("--")) {
         throw new Error(`Unknown flag for plan: ${token}`);
       } else {
@@ -70,7 +113,7 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
       throw new Error("Cannot combine --spec with a positional goal in `plan`.");
     }
 
-    return { command: "plan", goal, specPath };
+    return { command: "plan", goal, specPath, headless };
   }
 
   if (head === "resume") {
@@ -135,6 +178,182 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   }
 
   return { command: "run", task, planPath, specPath, stepApproval };
+}
+
+function parseMemoryArgs(tokens: string[]): ParsedCliCommand {
+  const action = tokens[0];
+  if (!action || action.startsWith("--")) {
+    throw new Error("Provide a memory action: query, learn, or verify.");
+  }
+
+  if (action === "verify") {
+    let json = false;
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token === "--json") {
+        json = true;
+      } else {
+        throw new Error(`Unknown flag for memory verify: ${token}`);
+      }
+    }
+    return { command: "memory", action: "verify", json };
+  }
+
+  if (action === "query") {
+    let limit: number | undefined;
+    let lessonLimit: number | undefined;
+    let json = false;
+    const topicParts: string[] = [];
+
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token === "--limit") {
+        limit = takePositiveInt(tokens, i, "--limit");
+        i++;
+      } else if (token === "--lesson-limit") {
+        lessonLimit = takePositiveInt(tokens, i, "--lesson-limit");
+        i++;
+      } else if (token === "--json") {
+        json = true;
+      } else if (token.startsWith("--")) {
+        throw new Error(`Unknown flag for memory query: ${token}`);
+      } else {
+        topicParts.push(token);
+      }
+    }
+
+    const topic = topicParts.join(" ").trim();
+    if (!topic) {
+      throw new Error("Provide a <topic> for `memory query`.");
+    }
+
+    return {
+      command: "memory",
+      action: "query",
+      topic,
+      limit,
+      lessonLimit,
+      json,
+    };
+  }
+
+  if (action === "learn") {
+    let domain: string | undefined;
+    let id: string | undefined;
+    let summary: string | undefined;
+    const sourceFiles: string[] = [];
+    const keywords: string[] = [];
+    const paths: string[] = [];
+    let status: "candidate" | "verified" | "historical" = "candidate";
+    let evidence: string | undefined;
+    let testFilter: string | undefined;
+    let bugRef: string | undefined;
+    let json = false;
+
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token === "--domain") {
+        domain = takeFlagValue(tokens, i, "--domain");
+        i++;
+      } else if (token === "--id") {
+        id = takeFlagValue(tokens, i, "--id");
+        i++;
+      } else if (token === "--summary") {
+        summary = takeFlagValue(tokens, i, "--summary");
+        i++;
+      } else if (token === "--source") {
+        sourceFiles.push(...splitListArg(takeFlagValue(tokens, i, "--source")));
+        i++;
+      } else if (token === "--keyword") {
+        keywords.push(...splitListArg(takeFlagValue(tokens, i, "--keyword")));
+        i++;
+      } else if (token === "--path") {
+        paths.push(...splitListArg(takeFlagValue(tokens, i, "--path")));
+        i++;
+      } else if (token === "--status") {
+        const rawStatus = takeFlagValue(tokens, i, "--status");
+        if (
+          rawStatus !== "candidate" &&
+          rawStatus !== "verified" &&
+          rawStatus !== "historical"
+        ) {
+          throw new Error(
+            `Invalid --status for memory learn: "${rawStatus}". Use candidate, verified, or historical.`,
+          );
+        }
+        status = rawStatus;
+        i++;
+      } else if (token === "--evidence") {
+        evidence = takeFlagValue(tokens, i, "--evidence");
+        i++;
+      } else if (token === "--test-filter") {
+        testFilter = takeFlagValue(tokens, i, "--test-filter");
+        i++;
+      } else if (token === "--bug-ref") {
+        bugRef = takeFlagValue(tokens, i, "--bug-ref");
+        i++;
+      } else if (token === "--json") {
+        json = true;
+      } else {
+        throw new Error(`Unknown flag for memory learn: ${token}`);
+      }
+    }
+
+    if (!domain) {
+      throw new Error("Provide --domain <slug> for `memory learn`.");
+    }
+    if (!id) {
+      throw new Error("Provide --id <slug> for `memory learn`.");
+    }
+    if (!summary) {
+      throw new Error("Provide --summary <text> for `memory learn`.");
+    }
+    if (sourceFiles.length === 0) {
+      throw new Error(
+        "Provide at least one --source <file> for `memory learn`.",
+      );
+    }
+
+    return {
+      command: "memory",
+      action: "learn",
+      domain,
+      id,
+      summary,
+      sourceFiles,
+      keywords,
+      paths,
+      status,
+      evidence,
+      testFilter,
+      bugRef,
+      json,
+    };
+  }
+
+  throw new Error(
+    `Unknown memory action "${action}". Use query, learn, or verify.`,
+  );
+}
+
+function splitListArg(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function takePositiveInt(
+  argv: string[],
+  index: number,
+  flag: string,
+): number {
+  const raw = takeFlagValue(argv, index, flag);
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1 || String(parsed) !== raw) {
+    throw new Error(`Flag ${flag} requires a positive integer.`);
+  }
+  return parsed;
 }
 
 function takeFlagValue(argv: string[], index: number, flag: string): string {

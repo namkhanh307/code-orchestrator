@@ -4,6 +4,8 @@ export const PlanStepSchema = z.object({
   id: z.string().min(1),
   description: z.string().min(1),
   expectedFiles: z.array(z.string()),
+  ownedPaths: z.array(z.string().min(1)).optional(),
+  outOfScope: z.array(z.string().min(1)).optional(),
   acceptanceCriteria: z.array(z.string()).min(1),
   dependencies: z.array(z.string()),
   requiresApproval: z.boolean().optional(),
@@ -45,6 +47,7 @@ export const PlanArtifactSchema = TaskPlanSchema.extend({
   sourceTask: z.string().min(1),
   sourceSpecPath: z.string().optional(),
   decisions: z.array(PlanDecisionSchema),
+  scopeDigest: z.string().regex(/^[A-F0-9]{64}$/).optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });

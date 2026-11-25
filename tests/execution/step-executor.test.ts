@@ -639,3 +639,190 @@ test("final branch review uses plan validationCommands instead of failing config
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("executePlanRun enforces ownedPaths, triggers root-cause reassessment on attempt 3, and resume detects scopeDigest drift", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Scoped module creation",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Create only owned.ts",
+              expectedFiles: ["owned.ts"],
+              ownedPaths: ["owned.ts"],
+              acceptanceCriteria: ["owned.ts exists"],
+              dependencies: [],
+              requiresApproval: true,
+            },
+            {
+              id: "step-2",
+              description: "Create second.ts",
+              expectedFiles: ["second.ts"],
+              ownedPaths: ["second.ts"],
+              acceptanceCriteria: ["second.ts exists"],
+              dependencies: ["step-1"],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Scoped module creation",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      let implAttempt = 0;
+      const implPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        const activeSection =
+          userPrompt
+            .split("COMPLETED PRIOR STEPS")[0]
+            ?.split("APPROVED PLAN:")[0] ?? "";
+        if (/"id":\s*"step-2"/.test(activeSection)) {
+          return {
+            summary: "Created second.ts",
+            changes: [
+              {
+                operation: "create",
+                path: "second.ts",
+                content: "export const second = 2;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+
+        implAttempt += 1;
+        if (implAttempt === 1) {
+          return {
+            summary: "Touched unowned file",
+            changes: [
+              {
+                operation: "create",
+                path: "unowned.ts",
+                content: "export const bad = true;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+        if (implAttempt === 2) {
+          return {
+            summary: "Still missing export",
+            changes: [
+              {
+                operation: "create",
+                path: "owned.ts",
+                content: "export const owned = 0;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+        return {
+          summary: "Fixed owned.ts after reassessment",
+          changes: [
+            {
+              operation: "create",
+              path: "owned.ts",
+              content: "export const owned = 1;\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+          rootCauseReassessment:
+            "Attempt 1 violated ownedPaths; attempt 2 exported wrong value.",
+        };
+      });
+
+      const reviewer = mockProvider((_schemaName, userPrompt) => {
+        if (
+          userPrompt.includes("ACTIVE STEP UNDER REVIEW") &&
+          userPrompt.includes("export const owned = 0;")
+        ) {
+          return {
+            decision: "request_changes",
+            summary: "owned must equal 1",
+            findings: [
+              {
+                severity: "high",
+                file: "owned.ts",
+                message: "Expected owned = 1",
+              },
+            ],
+            requirementCoverage: [],
+          };
+        }
+        return {
+          decision: "approve",
+          summary: "Looks good",
+          findings: [],
+          requirementCoverage: [],
+        };
+      });
+
+      const providers = { planner: implementer, implementer, reviewer };
+
+      const paused = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 3),
+        planPath,
+        providers,
+        runId: "run-scope",
+      });
+
+      assert.equal(paused.exitCode, 3);
+      assert.equal(paused.runState.status, "paused_for_approval");
+      assert.equal(implAttempt, 3);
+      assert.match(implPrompts[1] ?? "", /SCOPE VIOLATION ERROR/);
+      assert.match(implPrompts[2] ?? "", /ROOT-CAUSE REASSESSMENT REQUIRED/);
+      assert.equal(
+        paused.runState.steps[0]?.reassessmentSummary,
+        "Attempt 1 violated ownedPaths; attempt 2 exported wrong value.",
+      );
+      await assert.rejects(() =>
+        fs.access(path.join(paused.runState.worktreePath, "unowned.ts")),
+      );
+
+      // Mutate plan objective -> scopeDigest changes
+      const editedPlan = await loadPlanArtifact(planPath);
+      editedPlan.objective = "Modified objective after approval";
+      await savePlanArtifact(repoDir, editedPlan);
+
+      // Note: run-scope is paused_for_approval, and even if running/paused_on_failure, scope drift requires --approve
+      const persisted = await loadRunState(repoDir, "run-scope");
+      assert.ok(persisted.approvedScopeDigest);
+
+      await assert.rejects(
+        () =>
+          resumePlanRun({
+            config: makeConfig(repoDir, undefined, 3),
+            runId: "run-scope",
+            providers,
+            approve: false,
+          }),
+        /--approve/,
+      );
+
+      const resumed = await resumePlanRun({
+        config: makeConfig(repoDir, undefined, 3),
+        runId: "run-scope",
+        providers,
+        approve: true,
+      });
+      assert.equal(resumed.exitCode, 0);
+      assert.equal(resumed.runState.status, "completed");
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

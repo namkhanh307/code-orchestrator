@@ -1,8 +1,17 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { pathExists } from "../cli/fs-helpers.js";
+import {
+  pathExists,
+  withFileLock,
+  writeFileAtomic,
+} from "../cli/fs-helpers.js";
 import { getProjectPlansDir } from "../cli/paths.js";
+import {
+  isSensitivePath,
+  normalizeRepoRelativePath,
+} from "../repository/changes.js";
 import {
   PlanArtifactSchema,
   type PlanArtifact,
@@ -19,6 +28,85 @@ export interface CreatePlanArtifactInput {
   status?: "draft" | "approved";
   id?: string;
   now?: Date;
+}
+
+export function validateStepOwnedPaths(steps: PlanStep[]): void {
+  for (const step of steps) {
+    for (const rawOwned of step.ownedPaths ?? []) {
+      if (rawOwned.includes("\0")) {
+        throw new Error(
+          `Step "${step.id}" has ownedPath containing null byte: "${rawOwned}".`,
+        );
+      }
+      if (/[*?[\]]/.test(rawOwned)) {
+        throw new Error(
+          `Step "${step.id}" ownedPaths must be literal repository-relative paths, not globs: "${rawOwned}".`,
+        );
+      }
+      if (path.isAbsolute(rawOwned) || rawOwned.includes(":")) {
+        throw new Error(
+          `Step "${step.id}" ownedPath must be repository-relative: "${rawOwned}".`,
+        );
+      }
+
+      const normalized = normalizeRepoRelativePath(rawOwned);
+      if (
+        !normalized ||
+        normalized === "." ||
+        normalized === ".." ||
+        normalized.startsWith("../") ||
+        normalized.includes("/../")
+      ) {
+        throw new Error(
+          `Step "${step.id}" ownedPath escapes repository root: "${rawOwned}".`,
+        );
+      }
+
+      if (normalized === ".git" || normalized.startsWith(".git/")) {
+        throw new Error(
+          `Step "${step.id}" ownedPath cannot target .git: "${rawOwned}".`,
+        );
+      }
+
+      if (isSensitivePath(normalized)) {
+        throw new Error(
+          `Step "${step.id}" ownedPath cannot target sensitive file: "${rawOwned}".`,
+        );
+      }
+    }
+  }
+}
+
+export function computePlanScopeDigest(
+  plan: Pick<
+    PlanArtifact,
+    "objective" | "selectedSkills" | "validationCommands" | "steps"
+  >,
+): string {
+  const canonicalPayload = {
+    objective: plan.objective,
+    selectedSkills: [...plan.selectedSkills],
+    validationCommands: [...plan.validationCommands],
+    steps: plan.steps.map((step) => ({
+      id: step.id,
+      description: step.description,
+      expectedFiles: [...step.expectedFiles],
+      ownedPaths: step.ownedPaths
+        ? step.ownedPaths.map((item) => normalizeRepoRelativePath(item))
+        : [],
+      outOfScope: step.outOfScope ? [...step.outOfScope] : [],
+      acceptanceCriteria: [...step.acceptanceCriteria],
+      dependencies: [...step.dependencies],
+      requiresApproval: step.requiresApproval ?? false,
+      verifyCommands: step.verifyCommands ?? null,
+    })),
+  };
+
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify(canonicalPayload))
+    .digest("hex")
+    .toUpperCase();
 }
 
 export function generatePlanId(label: string, now = new Date()): string {
@@ -39,7 +127,9 @@ export function getPlanArtifactPath(projectRoot: string, planId: string): string
 }
 
 export function createPlanArtifact(input: CreatePlanArtifactInput): PlanArtifact {
+  validateStepOwnedPaths(input.taskPlan.steps);
   const timestamp = (input.now ?? new Date()).toISOString();
+  const scopeDigest = computePlanScopeDigest(input.taskPlan);
   return PlanArtifactSchema.parse({
     schemaVersion: 1,
     id: input.id ?? generatePlanId(input.sourceTask, input.now),
@@ -48,6 +138,7 @@ export function createPlanArtifact(input: CreatePlanArtifactInput): PlanArtifact
     sourceSpecPath: input.sourceSpecPath,
     decisions: input.decisions ?? [],
     ...input.taskPlan,
+    scopeDigest,
     createdAt: timestamp,
     updatedAt: timestamp,
   });
@@ -124,19 +215,23 @@ export async function savePlanArtifact(
   projectRoot: string,
   plan: PlanArtifact,
 ): Promise<string> {
+  validateStepOwnedPaths(plan.steps);
   const plansDir = getProjectPlansDir(projectRoot);
-  await fs.mkdir(plansDir, { recursive: true });
+  const filePath = getPlanArtifactPath(projectRoot, plan.id);
+  const lockPath = path.join(plansDir, ".write.lock");
 
-  const validated = PlanArtifactSchema.parse({
-    ...plan,
-    updatedAt: new Date().toISOString(),
+  await withFileLock(lockPath, async () => {
+    const validated = PlanArtifactSchema.parse({
+      ...plan,
+      scopeDigest: computePlanScopeDigest(plan),
+      updatedAt: new Date().toISOString(),
+    });
+    await writeFileAtomic(
+      filePath,
+      JSON.stringify(validated, null, 2) + "\n",
+    );
   });
-  const filePath = getPlanArtifactPath(projectRoot, validated.id);
-  await fs.writeFile(
-    filePath,
-    JSON.stringify(validated, null, 2) + "\n",
-    "utf8",
-  );
+
   return filePath;
 }
 
@@ -152,18 +247,23 @@ export async function approvePlanArtifact(
   planFilePath: string,
 ): Promise<PlanArtifact> {
   const resolvedPath = path.resolve(planFilePath);
-  const plan = await loadPlanArtifact(resolvedPath);
-  const approved = PlanArtifactSchema.parse({
-    ...plan,
-    status: "approved",
-    updatedAt: new Date().toISOString(),
+  const lockPath = path.join(path.dirname(resolvedPath), ".write.lock");
+
+  return withFileLock(lockPath, async () => {
+    const plan = await loadPlanArtifact(resolvedPath);
+    validateStepOwnedPaths(plan.steps);
+    const approved = PlanArtifactSchema.parse({
+      ...plan,
+      status: "approved",
+      scopeDigest: computePlanScopeDigest(plan),
+      updatedAt: new Date().toISOString(),
+    });
+    await writeFileAtomic(
+      resolvedPath,
+      JSON.stringify(approved, null, 2) + "\n",
+    );
+    return approved;
   });
-  await fs.writeFile(
-    resolvedPath,
-    JSON.stringify(approved, null, 2) + "\n",
-    "utf8",
-  );
-  return approved;
 }
 
 export async function listPlanArtifacts(

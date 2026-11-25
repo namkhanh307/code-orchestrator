@@ -5,6 +5,7 @@ import {
   createClarificationQuestions,
   createPlan,
 } from "../agents/planner.js";
+import { formatMemoryForPrompt, queryMemory } from "../memory/store.js";
 import type { ModelProvider } from "../providers/provider.js";
 import { collectRepositoryContext } from "../repository/context.js";
 import type { PlanArtifact, PlanDecision } from "../schemas/plan.js";
@@ -89,6 +90,12 @@ export interface InteractivePlanResult {
   plan?: PlanArtifact;
 }
 
+export interface HeadlessPlanResult {
+  action: "approved";
+  planPath: string;
+  plan: PlanArtifact;
+}
+
 export async function runInteractivePlan(input: {
   projectRoot: string;
   goal: string;
@@ -106,10 +113,12 @@ export async function runInteractivePlan(input: {
   }
 
   const maxRounds = input.maxClarificationRounds ?? 2;
-  const [repoContext, skillIndex] = await Promise.all([
+  const [repoContext, skillIndex, memoryResult] = await Promise.all([
     collectRepositoryContext(input.projectRoot, input.maxContextCharacters),
     loadSkillIndex(input.projectRoot),
+    queryMemory(input.projectRoot, { topic: input.goal }).catch(() => undefined),
   ]);
+  const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
 
   const decisions: PlanDecision[] = [];
 
@@ -124,6 +133,7 @@ export async function runInteractivePlan(input: {
       {
         priorDecisions: decisions,
         specContent: input.specContent,
+        memoryContext: memoryContext || undefined,
       },
     );
 
@@ -171,6 +181,7 @@ export async function runInteractivePlan(input: {
     {
       decisions,
       specContent: input.specContent,
+      memoryContext: memoryContext || undefined,
     },
   );
 
@@ -229,6 +240,55 @@ export async function runInteractivePlan(input: {
   input.io.writeLine("Plan aborted and draft deleted.");
   return {
     action: "aborted",
+  };
+}
+
+export async function runHeadlessPlan(input: {
+  projectRoot: string;
+  goal: string;
+  specContent?: string;
+  sourceSpecPath?: string;
+  decisions?: PlanDecision[];
+  plannerProvider: ModelProvider;
+  maxContextCharacters: number;
+}): Promise<HeadlessPlanResult> {
+  const [repoContext, skillIndex, memoryResult] = await Promise.all([
+    collectRepositoryContext(input.projectRoot, input.maxContextCharacters),
+    loadSkillIndex(input.projectRoot),
+    queryMemory(input.projectRoot, { topic: input.goal }).catch(() => undefined),
+  ]);
+  const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
+
+  const taskPlan = await createPlan(
+    input.plannerProvider,
+    input.goal,
+    repoContext,
+    skillIndex,
+    {
+      decisions: input.decisions ?? [],
+      specContent: input.specContent,
+      memoryContext: memoryContext || undefined,
+    },
+  );
+
+  const orderedSteps = orderPlanSteps(taskPlan.steps);
+  const artifact = createPlanArtifact({
+    taskPlan: {
+      ...taskPlan,
+      steps: orderedSteps,
+    },
+    sourceTask: input.goal,
+    sourceSpecPath: input.sourceSpecPath,
+    decisions: input.decisions ?? [],
+    status: "approved",
+  });
+
+  const planPath = await savePlanArtifact(input.projectRoot, artifact);
+
+  return {
+    action: "approved",
+    planPath,
+    plan: artifact,
   };
 }
 

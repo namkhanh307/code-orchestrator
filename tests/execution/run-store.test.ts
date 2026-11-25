@@ -108,3 +108,34 @@ test("syncRunStateSteps preserves completed steps and aligns pending edits", () 
   assert.equal(synced.steps[2]?.stepId, "s2b");
   assert.equal(synced.steps[2]?.status, "pending");
 });
+
+test("saveRunState increments version and rejects stale expectedVersion", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-run-ver-"));
+
+  try {
+    const run = createInitialRunState({
+      runId: "run-ver",
+      planId: "plan-ver",
+      planPath: ".code-orchestrator/plans/plan-ver.json",
+      branch: "agent/run-ver",
+      worktreePath: ".worktrees/run-ver",
+      baseCommit: "1111111",
+      orderedSteps: [step("s1")],
+      stepApprovalMode: false,
+    });
+    assert.equal(run.version, 0);
+
+    await saveRunState(tempRoot, run, { expectedVersion: 0 });
+    assert.equal(run.version, 1);
+
+    await assert.rejects(
+      () => saveRunState(tempRoot, run, { expectedVersion: 0 }),
+      /Run state version conflict/,
+    );
+
+    await saveRunState(tempRoot, run, { expectedVersion: 1 });
+    assert.equal(run.version, 2);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});

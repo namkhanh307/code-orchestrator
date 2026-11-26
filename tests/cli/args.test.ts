@@ -210,3 +210,95 @@ test("parseCliArgs handles memory query, learn, and verify commands", () => {
     /Provide --id/,
   );
 });
+
+test("parseCliArgs handles context symbol and range modes", () => {
+  assert.deepEqual(
+    parseCliArgs([
+      "context",
+      "--symbol",
+      "computeTax",
+      "--path",
+      "src/service.ts",
+      "--max-chars",
+      "8000",
+      "--related-limit",
+      "3",
+      "--auto-index",
+    ]),
+    {
+      command: "context",
+      mode: "symbol",
+      symbol: "computeTax",
+      path: "src/service.ts",
+      maxChars: 8000,
+      relatedLimit: 3,
+      autoIndex: true,
+    },
+  );
+
+  assert.deepEqual(
+    parseCliArgs([
+      "context",
+      "--path",
+      "src/service.ts",
+      "--start",
+      "10",
+      "--end",
+      "25",
+    ]),
+    {
+      command: "context",
+      mode: "range",
+      path: "src/service.ts",
+      startLine: 10,
+      endLine: 25,
+      maxChars: undefined,
+    },
+  );
+
+  assert.throws(
+    () =>
+      parseCliArgs([
+        "context",
+        "--symbol",
+        "foo",
+        "--start",
+        "1",
+        "--end",
+        "5",
+      ]),
+    /Cannot combine --symbol/,
+  );
+  assert.throws(
+    () => parseCliArgs(["context", "--path", "src/a.ts"]),
+    /Provide either --symbol/,
+  );
+});
+
+test("parseCliArgs handles skills list command", () => {
+  assert.deepEqual(parseCliArgs(["skills", "list"]), {
+    command: "skills",
+    action: "list",
+    role: undefined,
+    json: false,
+  });
+
+  assert.deepEqual(
+    parseCliArgs(["skills", "list", "--role", "reviewer", "--json"]),
+    {
+      command: "skills",
+      action: "list",
+      role: "reviewer",
+      json: true,
+    },
+  );
+
+  assert.throws(
+    () => parseCliArgs(["skills"]),
+    /Provide a skills action/,
+  );
+  assert.throws(
+    () => parseCliArgs(["skills", "list", "--role", "wizard"]),
+    /Invalid --role/,
+  );
+});

@@ -15,6 +15,7 @@ test("loadConfig returns defaults with zero API keys when no JSON files exist", 
 
   assert.equal(config.roles.planner.provider, DEFAULT_CONFIG.roles.planner.provider);
   assert.equal(config.roles.implementer.effort, "medium");
+  assert.equal(config.worktree?.enabled, true);
   assert.equal(config.repositoryPath, path.resolve(tempRoot));
 });
 
@@ -33,6 +34,7 @@ test("loadConfig merges global config and project workflow.json with project pre
         reviewer: { provider: "agy", model: "gemini-4-hydrogen", effort: "low" },
       },
       maxRetries: 2,
+      worktree: { enabled: false },
     }),
   );
 
@@ -56,4 +58,18 @@ test("loadConfig merges global config and project workflow.json with project pre
   assert.equal(config.roles.reviewer.model, "claude-sonnet-4.6");
   assert.equal(config.roles.reviewer.effort, "high");
   assert.equal(config.maxRetries, 4);
+  assert.equal(config.worktree?.enabled, false);
+
+  // Project workflow.json overrides global worktree.enabled
+  await fs.writeFile(
+    path.join(projectDir, ".code-orchestrator", "workflow.json"),
+    JSON.stringify({
+      worktree: { enabled: true },
+    }),
+  );
+  const overridden = await loadConfig({
+    globalConfigPath: globalPath,
+    projectRoot: projectDir,
+  });
+  assert.equal(overridden.worktree?.enabled, true);
 });

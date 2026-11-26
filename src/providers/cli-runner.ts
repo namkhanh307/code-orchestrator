@@ -1,5 +1,19 @@
 import { spawn } from "node:child_process";
 
+export const RECURSION_DEPTH_ENV = "CODE_ORCHESTRATOR_DEPTH";
+
+export function buildWorkerSubprocessEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const rawDepth = baseEnv[RECURSION_DEPTH_ENV];
+  const parsed = rawDepth ? Number.parseInt(rawDepth, 10) : 0;
+  const depth = Number.isNaN(parsed) ? 0 : parsed;
+  return {
+    ...baseEnv,
+    [RECURSION_DEPTH_ENV]: String(depth + 1),
+  };
+}
+
 export interface CliExecOptions {
   cwd?: string;
   stdin?: string;

@@ -35,3 +35,7 @@ export function getProjectRunsDir(projectRoot: string): string {
 export function getProjectMemoryDir(projectRoot: string): string {
   return path.join(getProjectOrchestratorDir(projectRoot), "memory");
 }
+
+export function getProjectGarfIndexPath(projectRoot: string): string {
+  return path.join(getProjectOrchestratorDir(projectRoot), "garf-index.json");
+}

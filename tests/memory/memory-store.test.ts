@@ -10,6 +10,7 @@ import {
   formatMemoryForPrompt,
   learnMemory,
   queryMemory,
+  queryMemoryForPaths,
   tokenizeWords,
   verifyMemory,
 } from "../../src/memory/store.js";
@@ -316,5 +317,48 @@ test("learnMemory rejects sensitive files and symlink/junction sources", async (
   } finally {
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
     await fs.rm(outsideDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("queryMemoryForPaths aggregates step paths/topics and learnMemory supports sourceRoot fingerprinting", async () => {
+  const projectRoot = await initGitRepo();
+  const worktreeRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), "orch-mem-wt-"),
+  );
+
+  try {
+    await fs.mkdir(path.join(worktreeRoot, "src"), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreeRoot, "src", "wt-file.ts"),
+      "export const fromWorktree = true;\n",
+      "utf8",
+    );
+
+    const saved = await learnMemory(projectRoot, {
+      domain: "worktree-domain",
+      id: "wt-rule",
+      summary: "Worktree-derived lesson.",
+      sourceFiles: ["src/wt-file.ts"],
+      sourceRoot: worktreeRoot,
+      keywords: ["worktree"],
+    });
+    assert.equal(saved.lesson.sourceFiles[0]?.path, "src/wt-file.ts");
+
+    await learnMemory(projectRoot, {
+      domain: "area-domain",
+      id: "area-rule",
+      summary: "Area lesson.",
+      sourceFiles: ["src/area.ts"],
+      keywords: ["isolation"],
+    });
+
+    const multi = await queryMemoryForPaths(projectRoot, {
+      topics: ["Implement area checks"],
+      paths: ["src/wt-file.ts", "src/area.ts"],
+    });
+    assert.equal(multi.domains.length, 2);
+  } finally {
+    await fs.rm(projectRoot, { recursive: true, force: true, maxRetries: 3 });
+    await fs.rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
   }
 });

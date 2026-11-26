@@ -22,9 +22,60 @@ Rules:
 - Check failure paths: ensure errors are surfaced explicitly rather than swallowed or turned into success-shaped outcomes.
 - Check test boundaries: tests must exercise real changed behavior/boundaries rather than only mocks, sibling paths, or happy paths.
 - Request changes for any high-severity issue, failed verification, zero-executed tests, skipped tests, weakened assertions, or edits outside declared ownedPaths/outOfScope.
+- Include one requirementCoverage entry for every declared acceptanceCriterion. Do not return decision="approve" unless every requirementCoverage item has satisfied=true and there are zero high-severity findings.
 - Request changes when a primary requirement is unsatisfied.
 - Keep findings concrete and reference files where possible.
 `.trim();
+
+export function enforceReviewDoDGate(
+  review: CodeReview,
+  expectedCriteria: string[] = [],
+): CodeReview {
+  if (review.decision !== "approve") {
+    return review;
+  }
+
+  const violations: string[] = [];
+  const highFindings = review.findings.filter((f) => f.severity === "high");
+  if (highFindings.length > 0) {
+    violations.push(
+      `${highFindings.length} high-severity finding(s) reported`,
+    );
+  }
+
+  const unsatisfied = review.requirementCoverage.filter((r) => !r.satisfied);
+  if (unsatisfied.length > 0) {
+    violations.push(
+      `unsatisfied requirement(s): ${unsatisfied.map((u) => u.requirement || "unnamed").join(", ")}`,
+    );
+  }
+
+  if (
+    expectedCriteria.length > 0 &&
+    review.requirementCoverage.length < expectedCriteria.length
+  ) {
+    violations.push(
+      `requirementCoverage (${review.requirementCoverage.length}) does not cover all ${expectedCriteria.length} acceptanceCriteria`,
+    );
+  }
+
+  if (violations.length === 0) {
+    return review;
+  }
+
+  return {
+    ...review,
+    decision: "request_changes",
+    summary: `DoD gate rejected approval: ${violations.join("; ")}.`,
+    findings: [
+      ...review.findings,
+      {
+        severity: "high",
+        message: `Programmatic DoD gate blocked approval: ${violations.join("; ")}.`,
+      },
+    ],
+  };
+}
 
 export async function reviewImplementation(
   provider: ModelProvider,
@@ -74,8 +125,17 @@ export async function reviewStep(
     gitDiff: string;
     verifySummary: VerificationSummary;
     activeSkills?: LoadedSkill[];
+    memoryContext?: string;
+    symbolEdgeContext?: string;
   },
 ): Promise<CodeReview> {
+  const memorySection = input.memoryContext
+    ? `\nSTEP MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${input.memoryContext}\n`
+    : "";
+  const symbolEdgeSection = input.symbolEdgeContext
+    ? `\nSYMBOL & RELATIONSHIP EDGES (PARTIAL LIVE SNAPSHOTS):\n${input.symbolEdgeContext}\n`
+    : "";
+
   const result = await provider.generateStructured({
     schemaName: "code_review",
     schema: CodeReviewSchema,
@@ -93,7 +153,7 @@ ${JSON.stringify(input.step, null, 2)}
 
 ACTIVE SKILLS:
 ${formatActiveSkills(input.activeSkills ?? [])}
-
+${memorySection}${symbolEdgeSection}
 DETERMINISTIC VERIFICATION RESULTS:
 ${JSON.stringify(input.verifySummary, null, 2)}
 
@@ -117,12 +177,17 @@ export async function reviewBranch(
     branchDiff: string;
     verifySummary: VerificationSummary;
     activeSkills?: LoadedSkill[];
+    memoryContext?: string;
   },
 ): Promise<CodeReview> {
+  const memorySection = input.memoryContext
+    ? `\nPROJECT MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${input.memoryContext}\n`
+    : "";
+
   const result = await provider.generateStructured({
     schemaName: "code_review",
     schema: CodeReviewSchema,
-    systemPrompt: REVIEWER_SYSTEM_PROMPT,
+    systemPrompt: `${REVIEWER_SYSTEM_PROMPT}\n- On final branch review, optionally populate candidateLessons with 0-3 durable, non-obvious architectural boundaries, gotchas, or repair root-causes discovered during this run (lowercase kebab-case domain/id and real repository-relative sourceFiles). Leave candidateLessons empty for routine changes.`,
 
     userPrompt: `
 OVERALL OBJECTIVE:
@@ -136,7 +201,7 @@ ${JSON.stringify(input.completedSteps, null, 2)}
 
 ACTIVE SKILLS:
 ${formatActiveSkills(input.activeSkills ?? [])}
-
+${memorySection}
 FULL BRANCH VERIFICATION RESULTS:
 ${JSON.stringify(input.verifySummary, null, 2)}
 

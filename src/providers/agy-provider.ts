@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { toJSONSchema, type z } from "zod";
 
-import { defaultCliRunner, type CliRunner } from "./cli-runner.js";
+import {
+  buildWorkerSubprocessEnv,
+  defaultCliRunner,
+  type CliRunner,
+} from "./cli-runner.js";
 import type {
   ModelProvider,
   ProviderResult,
@@ -58,6 +62,7 @@ export class AgyCliProvider implements ModelProvider {
       const execResult = await this.runner("agy", args, {
         cwd: scratchDir,
         stdin: prompt,
+        env: buildWorkerSubprocessEnv(request.env),
       });
 
       if (execResult.exitCode !== 0) {

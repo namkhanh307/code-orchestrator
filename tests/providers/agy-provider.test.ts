@@ -17,6 +17,7 @@ test("AgyCliProvider passes stdin prompt, isolated cwd, and temp schema file wit
   let capturedArgs: string[] = [];
   let capturedStdin = "";
   let capturedCwd = "";
+  let capturedDepth: string | undefined;
   let schemaPathDuringRun = "";
   let schemaFileContents = "";
 
@@ -25,6 +26,7 @@ test("AgyCliProvider passes stdin prompt, isolated cwd, and temp schema file wit
     capturedArgs = args;
     capturedStdin = options?.stdin ?? "";
     capturedCwd = options?.cwd ?? "";
+    capturedDepth = options?.env?.CODE_ORCHESTRATOR_DEPTH;
 
     const schemaIdx = args.indexOf("--json-schema");
     assert.notEqual(schemaIdx, -1);
@@ -51,7 +53,10 @@ test("AgyCliProvider passes stdin prompt, isolated cwd, and temp schema file wit
     schema: SampleSchema,
     systemPrompt: "You are a planner.",
     userPrompt: "Build feature X.",
+    env: { CODE_ORCHESTRATOR_DEPTH: "0" },
   });
+
+  assert.equal(capturedDepth, "1");
 
   assert.equal(capturedCommand, "agy");
   assert.equal(capturedArgs.includes("-p"), false);

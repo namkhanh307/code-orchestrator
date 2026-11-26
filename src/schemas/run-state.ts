@@ -42,9 +42,18 @@ export const RunStateSchema = z.object({
   baseCommit: z.string().min(1),
   status: RunStatusSchema,
   stepApprovalMode: z.boolean(),
+  worktreeEnabled: z.boolean().optional(),
   currentStepIndex: z.number().int().min(0),
   steps: z.array(StepRunRecordSchema),
   finalReview: CodeReviewSchema.optional(),
+  learnedCandidates: z
+    .array(
+      z.object({
+        domain: z.string().min(1),
+        id: z.string().min(1),
+      }),
+    )
+    .optional(),
   approvedScopeDigest: z.string().regex(/^[A-F0-9]{64}$/).optional(),
   version: z.number().int().min(0).optional(),
   createdAt: z.string().min(1),

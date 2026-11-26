@@ -77,6 +77,7 @@ export async function initProject(
 
   await ensureGitignoreEntry(resolvedRoot, ".worktrees/");
   await ensureGitignoreEntry(resolvedRoot, ".code-orchestrator/runs/");
+  await ensureGitignoreEntry(resolvedRoot, ".code-orchestrator/garf-index.json");
 
   return {
     projectRoot: resolvedRoot,

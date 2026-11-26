@@ -15,6 +15,8 @@ Guidance for AI coding agents working in this repository.
 - **Execute Approved Plan:** `npm run dev -- run --plan .code-orchestrator/plans/<id>.json`
 - **Resume / Status:** `npm run dev -- resume <runId> [--note "..."] [--approve] [--clean-step]` and `npm run dev -- status`
 - **Source-Backed Memory:** `npm run dev -- memory query "<topic>"`, `npm run dev -- memory learn --domain <id> --id <id> --summary "..." --source <file>`, and `npm run dev -- memory verify`
+- **Bounded Source & Garf Context:** `npm run dev -- context --symbol <name> [--auto-index]` and `npm run dev -- context --path <file> --start <n> --end <m>`
+- **Role-Aware Skills:** `npm run dev -- skills list [--role conductor|planner|implementer|reviewer] [--json]`
 
 Always run `npm run typecheck` and `npm test` after making code changes.
 
@@ -23,7 +25,7 @@ Configured via JSON (`src/config.ts`), with project config overriding global con
 - **Global:** `~/.code-orchestrator/config.json`
 - **Project:** `.code-orchestrator/workflow.json`
 - **Role fields:** `roles.<planner|implementer|reviewer>` -> `{ provider: "agy" | "copilot", model, effort, retryEffort? }`
-- **Workflow fields:** `verifyCommands`, `maxRetries`, `maxContextCharacters`
+- **Workflow fields:** `verifyCommands`, `maxRetries`, `maxContextCharacters`, `worktree: { enabled }` (`true` = isolated `.worktrees/<runId>` with checkpoint commits; `false` = edit directly on current branch with zero commits)
 
 ## Repository Structure
 - `src/index.ts` — CLI entry point
@@ -31,7 +33,7 @@ Configured via JSON (`src/config.ts`), with project config overriding global con
 - `src/orchestrator.ts` — Main `runWorkflow` coordination pipeline
 - `src/agents/` — Role prompts and agent invocations (`planner.ts`, `implementer.ts`, `reviewer.ts`)
 - `src/providers/` — `ModelProvider` interface, `cli-runner.ts`, `factory.ts`, and CLI adapters (`agy-provider.ts`, `copilot-provider.ts`)
-- `src/repository/` — Repository context collection (`context.ts`), safe file mutations (`changes.ts`), Git worktree isolation (`worktree.ts`), and deterministic verification (`verify.ts`)
+- `src/repository/` — Repository context collection (`context.ts`), Garf symbol/edge packets (`symbol-context.ts`), safe file mutations (`changes.ts`), Git worktree isolation (`worktree.ts`), and deterministic verification (`verify.ts`)
 - `src/planning/` — Canonical plan store & topological step ordering (`plan-store.ts`), interactive Q&A (`interview.ts`), Markdown spec compiler (`spec-compiler.ts`)
 - `src/execution/` — Durable run state store (`run-store.ts`) and headless step-by-step checkpoint executor (`step-executor.ts`)
 - `src/memory/` — Source-backed local memory store with SHA256 freshness and Git provenance (`store.ts`, `freshness.ts`)

@@ -14,6 +14,8 @@ import {
   executePlanRun,
   resumePlanRun,
 } from "../../src/execution/step-executor.js";
+import { learnMemory, queryMemory } from "../../src/memory/store.js";
+import type { GarfRunner } from "../../src/repository/symbol-context.js";
 import {
   createPlanArtifact,
   loadPlanArtifact,
@@ -282,7 +284,9 @@ test("executePlanRun pauses on blocker without applying changes and resume --not
         decision: "approve",
         summary: "Looks good",
         findings: [],
-        requirementCoverage: [],
+        requirementCoverage: [
+          { requirement: "ok", satisfied: true, explanation: "ok" },
+        ],
       }));
 
       const providers = { planner: implementer, implementer, reviewer };
@@ -456,7 +460,9 @@ test("executePlanRun pauses on requiresApproval, failure preserves prior commit,
           decision: "approve",
           summary: "Looks good",
           findings: [],
-          requirementCoverage: [],
+          requirementCoverage: [
+            { requirement: "ok", satisfied: true, explanation: "ok" },
+          ],
         };
       });
 
@@ -564,7 +570,9 @@ test("a step with verifyCommands: [] skips project-default verification instead 
         decision: "approve",
         summary: "Looks good",
         findings: [],
-        requirementCoverage: [],
+        requirementCoverage: [
+          { requirement: "ok", satisfied: true, explanation: "ok" },
+        ],
       }));
 
       // config.verifyCommands is a command that would FAIL if it ran
@@ -621,7 +629,9 @@ test("final branch review uses plan validationCommands instead of failing config
         decision: "approve",
         summary: "Looks good",
         findings: [],
-        requirementCoverage: [],
+        requirementCoverage: [
+          { requirement: "ok", satisfied: true, explanation: "ok" },
+        ],
       }));
 
       // config.verifyCommands is a FAILING command; plan.validationCommands is passing.
@@ -767,7 +777,9 @@ test("executePlanRun enforces ownedPaths, triggers root-cause reassessment on at
           decision: "approve",
           summary: "Looks good",
           findings: [],
-          requirementCoverage: [],
+          requirementCoverage: [
+            { requirement: "ok", satisfied: true, explanation: "ok" },
+          ],
         };
       });
 
@@ -821,6 +833,657 @@ test("executePlanRun enforces ownedPaths, triggers root-cause reassessment on at
       });
       assert.equal(resumed.exitCode, 0);
       assert.equal(resumed.runState.status, "completed");
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("executePlanRun enforces DoD gate on reviewer approval and scopes implementer context via contextFiles", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      await fs.mkdir(path.join(repoDir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, "src", "shared.ts"),
+        "export const SHARED_CONST = 42;\n",
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(repoDir, "src", "unrelated.ts"),
+        "export const UNRELATED_MARKER = 'SECRET_UNRELATED_BODY';\n",
+        "utf8",
+      );
+      await execFileAsync("git", ["add", "."], { cwd: repoDir });
+      await execFileAsync("git", ["commit", "-m", "add src files"], {
+        cwd: repoDir,
+      });
+
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Create consumer.ts using shared.ts",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Create consumer.ts",
+              expectedFiles: ["src/consumer.ts"],
+              ownedPaths: ["src/consumer.ts"],
+              contextFiles: ["src/shared.ts"],
+              acceptanceCriteria: ["consumer.ts exports SHARED_CONST", "typed cleanly"],
+              dependencies: [],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Create consumer.ts",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        return {
+          summary: "Created consumer.ts",
+          changes: [
+            {
+              operation: "create",
+              path: "src/consumer.ts",
+              content: "import { SHARED_CONST } from './shared.js';\nexport const out = SHARED_CONST;\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      let reviewCall = 0;
+      const reviewer = mockProvider((_schemaName, userPrompt) => {
+        if (userPrompt.includes("ACTIVE STEP UNDER REVIEW")) {
+          reviewCall += 1;
+          if (reviewCall === 1) {
+            // Reviewer says "approve" but fails to satisfy all DoD criteria
+            return {
+              decision: "approve",
+              summary: "Premature approve",
+              findings: [],
+              requirementCoverage: [
+                {
+                  requirement: "consumer.ts exports SHARED_CONST",
+                  satisfied: false,
+                  explanation: "Missing export",
+                },
+              ],
+            };
+          }
+          return {
+            decision: "approve",
+            summary: "All DoD met",
+            findings: [],
+            requirementCoverage: [
+              {
+                requirement: "consumer.ts exports SHARED_CONST",
+                satisfied: true,
+                explanation: "Exported",
+              },
+              {
+                requirement: "typed cleanly",
+                satisfied: true,
+                explanation: "Valid TS",
+              },
+            ],
+          };
+        }
+
+        return {
+          decision: "approve",
+          summary: "Branch approved",
+          findings: [],
+          requirementCoverage: [
+            { requirement: "overall", satisfied: true, explanation: "ok" },
+          ],
+        };
+      });
+
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-dod-scoped",
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+      // First reviewer "approve" was rejected by DoD gate, triggering attempt 2
+      assert.equal(reviewCall, 2);
+      assert.equal(implPrompts.length, 2);
+      assert.match(implPrompts[1] ?? "", /DoD gate rejected approval/);
+
+      // Step-scoped context included shared.ts body + file tree, NOT unrelated.ts body
+      assert.match(implPrompts[0] ?? "", /SHARED_CONST = 42/);
+      assert.match(implPrompts[0] ?? "", /REPOSITORY FILE TREE/);
+      assert.equal(
+        (implPrompts[0] ?? "").includes("SECRET_UNRELATED_BODY"),
+        false,
+      );
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("executePlanRun injects per-step memory and garf edges, and persists candidateLessons without overwriting verified memory", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      await fs.mkdir(path.join(repoDir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(repoDir, "src", "service.ts"),
+        "export function computeTax(n: number): number {\n  return n * 0.1;\n}\n",
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(repoDir, "src", "caller.ts"),
+        "import { computeTax } from './service.js';\nexport const total = computeTax(100);\n",
+        "utf8",
+      );
+      await execFileAsync("git", ["add", "."], { cwd: repoDir });
+      await execFileAsync("git", ["commit", "-m", "add service and caller"], {
+        cwd: repoDir,
+      });
+
+      // Pre-seed one verified lesson matching src/service.ts
+      await learnMemory(repoDir, {
+        domain: "billing-tax",
+        id: "existing-verified-rule",
+        summary: "Always round tax to 2 decimals.",
+        sourceFiles: ["src/service.ts"],
+        keywords: ["tax", "computeTax"],
+        status: "verified",
+        evidence: "Verified against billing spec.",
+      });
+
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Update computeTax formula",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Update computeTax in src/service.ts",
+              expectedFiles: ["src/service.ts"],
+              ownedPaths: ["src/service.ts"],
+              acceptanceCriteria: ["computeTax updated"],
+              dependencies: [],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Update computeTax formula",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        return {
+          summary: "Updated computeTax",
+          changes: [
+            {
+              operation: "update",
+              path: "src/service.ts",
+              content:
+                "export function computeTax(n: number): number {\n  return Math.round(n * 10) / 100;\n}\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      const reviewPrompts: string[] = [];
+      const reviewer = mockProvider((_schemaName, userPrompt) => {
+        reviewPrompts.push(userPrompt);
+        if (userPrompt.includes("FULL BRANCH DIFF")) {
+          return {
+            decision: "approve",
+            summary: "Branch approved",
+            findings: [],
+            requirementCoverage: [
+              { requirement: "overall", satisfied: true, explanation: "ok" },
+            ],
+            candidateLessons: [
+              {
+                domain: "billing-tax",
+                id: "existing-verified-rule",
+                summary: "Attempted overwrite of verified rule should be ignored.",
+                sourceFiles: ["src/service.ts"],
+                keywords: ["tax"],
+              },
+              {
+                domain: "billing-tax",
+                id: "caller-rounding-contract",
+                summary: "src/caller.ts consumes computeTax directly and expects rounded cents.",
+                sourceFiles: ["src/service.ts", "src/caller.ts"],
+                keywords: ["computeTax", "rounding"],
+              },
+            ],
+          };
+        }
+        return {
+          decision: "approve",
+          summary: "Step approved",
+          findings: [],
+          requirementCoverage: [
+            { requirement: "computeTax updated", satisfied: true, explanation: "ok" },
+          ],
+        };
+      });
+
+      const garfRunner: GarfRunner = async (args, opts) => {
+        if (args[0] === "index") {
+          const outRel = args[args.indexOf("-o") + 1]!;
+          await fs.writeFile(path.join(opts.cwd, outRel), "{}", "utf8");
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            matches: [
+              {
+                symbol: {
+                  id: "fn:computeTax",
+                  file: "src/service.ts",
+                  line: 1,
+                  signature: "function computeTax(n: number): number",
+                },
+                edges: [
+                  {
+                    source: "var:total",
+                    target: "fn:computeTax",
+                    kind: "calls",
+                    file: "src/caller.ts",
+                    line: 2,
+                  },
+                ],
+              },
+            ],
+          }),
+          stderr: "",
+        };
+      };
+
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-mem-garf",
+        garfRunner,
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+
+      // Step memory + Garf edges injected into both Implementer and Step Reviewer
+      assert.match(implPrompts[0] ?? "", /STEP MEMORY \(NAVIGATION ONLY/);
+      assert.match(implPrompts[0] ?? "", /Always round tax to 2 decimals/);
+      assert.match(implPrompts[0] ?? "", /SYMBOL & RELATIONSHIP EDGES/);
+      assert.match(implPrompts[0] ?? "", /REL incoming calls: src\/caller\.ts:2/);
+      assert.match(reviewPrompts[0] ?? "", /STEP MEMORY \(NAVIGATION ONLY/);
+      assert.match(reviewPrompts[0] ?? "", /REL incoming calls: src\/caller\.ts:2/);
+
+      // Candidate lesson persisted, verified lesson preserved
+      assert.deepEqual(res.runState.learnedCandidates, [
+        { domain: "billing-tax", id: "caller-rounding-contract" },
+      ]);
+      const mem = await queryMemory(repoDir, { topic: "billing-tax" });
+      const lessons = mem.domains[0]?.lessons ?? [];
+      const existingVerified = lessons.find(
+        (l) => l.lesson.id === "existing-verified-rule",
+      );
+      const newCandidate = lessons.find(
+        (l) => l.lesson.id === "caller-rounding-contract",
+      );
+      assert.equal(existingVerified?.lesson.status, "verified");
+      assert.equal(
+        existingVerified?.lesson.summary,
+        "Always round tax to 2 decimals.",
+      );
+      assert.equal(newCandidate?.lesson.status, "candidate");
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("executePlanRun routes per-step and per-role skills and excludes garf-index.json from diffs and commits", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      await fs.mkdir(path.join(repoDir, ".skills", "backend-api"), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(repoDir, ".skills", "backend-api", "SKILL.md"),
+        "---\nname: backend-api\nroles: [planner, implementer]\ndescription: Backend API skill\n---\n\nBACKEND_SKILL_MARKER\n",
+        "utf8",
+      );
+      await fs.mkdir(path.join(repoDir, ".skills", "ui-guide"), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(repoDir, ".skills", "ui-guide", "SKILL.md"),
+        "---\nname: ui-guide\nroles: [implementer]\ndescription: UI guide skill\n---\n\nUI_SKILL_MARKER\n",
+        "utf8",
+      );
+      await fs.mkdir(path.join(repoDir, ".skills", "code-review"), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(repoDir, ".skills", "code-review", "SKILL.md"),
+        "---\nname: code-review\nroles: [reviewer]\ndescription: Code review skill\n---\n\nREVIEW_SKILL_MARKER\n",
+        "utf8",
+      );
+      await execFileAsync("git", ["add", "."], { cwd: repoDir });
+      await execFileAsync("git", ["commit", "-m", "add role skills"], {
+        cwd: repoDir,
+      });
+
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Test per-step and per-role skill routing",
+          assumptions: [],
+          risks: [],
+          selectedSkills: ["backend-api"],
+          reviewSkills: ["code-review"],
+          steps: [
+            {
+              id: "step-1",
+              description: "Create backend file",
+              expectedFiles: ["be.ts"],
+              ownedPaths: ["be.ts"],
+              skills: ["backend-api"],
+              reviewSkills: ["code-review"],
+              acceptanceCriteria: ["be.ts exists"],
+              dependencies: [],
+            },
+            {
+              id: "step-2",
+              description: "Create UI file",
+              expectedFiles: ["ui.ts"],
+              ownedPaths: ["ui.ts"],
+              skills: ["ui-guide"],
+              acceptanceCriteria: ["ui.ts exists"],
+              dependencies: ["step-1"],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Skill routing test",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        const activeSection =
+          userPrompt
+            .split("COMPLETED PRIOR STEPS")[0]
+            ?.split("APPROVED PLAN:")[0] ?? "";
+        if (/"id":\s*"step-1"/.test(activeSection)) {
+          return {
+            summary: "Created be.ts",
+            changes: [
+              {
+                operation: "create",
+                path: "be.ts",
+                content: "export const be = 1;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+        return {
+          summary: "Created ui.ts",
+          changes: [
+            {
+              operation: "create",
+              path: "ui.ts",
+              content: "export const ui = 2;\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      const reviewPrompts: string[] = [];
+      const reviewer = mockProvider((_schemaName, userPrompt) => {
+        reviewPrompts.push(userPrompt);
+        return {
+          decision: "approve",
+          summary: "Approved",
+          findings: [],
+          requirementCoverage: [
+            { requirement: "ok", satisfied: true, explanation: "ok" },
+          ],
+        };
+      });
+
+      const garfRunner: GarfRunner = async (args, opts) => {
+        if (args[0] === "index") {
+          const outRel = args[args.indexOf("-o") + 1]!;
+          await fs.mkdir(path.dirname(path.join(opts.cwd, outRel)), {
+            recursive: true,
+          });
+          await fs.writeFile(
+            path.join(opts.cwd, outRel),
+            '{"cached":"SHOULD_NEVER_COMMIT"}',
+            "utf8",
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: JSON.stringify({ matches: [] }), stderr: "" };
+      };
+
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-skill-routing",
+        garfRunner,
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+
+      // Step 1 implementer gets backend-api ONLY (not code-review)
+      assert.match(implPrompts[0] ?? "", /BACKEND_SKILL_MARKER/);
+      assert.equal((implPrompts[0] ?? "").includes("REVIEW_SKILL_MARKER"), false);
+      assert.equal((implPrompts[0] ?? "").includes("UI_SKILL_MARKER"), false);
+
+      // Step 2 implementer gets ui-guide ONLY (not backend-api)
+      assert.match(implPrompts[1] ?? "", /UI_SKILL_MARKER/);
+      assert.equal((implPrompts[1] ?? "").includes("BACKEND_SKILL_MARKER"), false);
+
+      // Step 1, Step 2, and Final Branch Reviewers get code-review ONLY (not backend-api)
+      assert.match(reviewPrompts[0] ?? "", /REVIEW_SKILL_MARKER/);
+      assert.equal((reviewPrompts[0] ?? "").includes("BACKEND_SKILL_MARKER"), false);
+      assert.match(reviewPrompts[1] ?? "", /REVIEW_SKILL_MARKER/);
+      assert.match(reviewPrompts[2] ?? "", /REVIEW_SKILL_MARKER/);
+
+      // Ensure garf-index.json never appeared in diffs or commits
+      assert.equal(
+        (reviewPrompts[2] ?? "").includes("SHOULD_NEVER_COMMIT"),
+        false,
+      );
+      const changedFiles = await execFileAsync(
+        "git",
+        ["diff", "--name-only", `${res.runState.baseCommit}..${res.runState.branch}`],
+        { cwd: repoDir },
+      );
+      assert.equal(changedFiles.stdout.includes("garf-index.json"), false);
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("executePlanRun with worktree.enabled=false edits current branch directly with zero commits and blocks --clean-step", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      const headBefore = (
+        await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoDir })
+      ).stdout.trim();
+      const branchBefore = (
+        await execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+          cwd: repoDir,
+        })
+      ).stdout.trim();
+
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Direct-branch edit without worktree or commits",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Create direct.ts",
+              expectedFiles: ["direct.ts"],
+              ownedPaths: ["direct.ts"],
+              acceptanceCriteria: ["direct.ts exists"],
+              dependencies: [],
+              requiresApproval: true,
+            },
+            {
+              id: "step-2",
+              description: "Create direct2.ts",
+              expectedFiles: ["direct2.ts"],
+              ownedPaths: ["direct2.ts"],
+              acceptanceCriteria: ["direct2.ts exists"],
+              dependencies: ["step-1"],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Direct branch edit",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        const activeSection =
+          userPrompt
+            .split("COMPLETED PRIOR STEPS")[0]
+            ?.split("APPROVED PLAN:")[0] ?? "";
+        if (/"id":\s*"step-1"/.test(activeSection)) {
+          return {
+            summary: "Created direct.ts",
+            changes: [
+              {
+                operation: "create",
+                path: "direct.ts",
+                content: "export const direct = 1;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+        return {
+          summary: "Created direct2.ts",
+          changes: [
+            {
+              operation: "create",
+              path: "direct2.ts",
+              content: "export const direct2 = 2;\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      const reviewer = mockProvider(() => ({
+        decision: "approve",
+        summary: "Looks good",
+        findings: [],
+        requirementCoverage: [
+          { requirement: "ok", satisfied: true, explanation: "ok" },
+        ],
+      }));
+
+      const directConfig: OrchestratorConfig = {
+        ...makeConfig(repoDir),
+        worktree: { enabled: false },
+      };
+      const providers = { planner: implementer, implementer, reviewer };
+
+      const paused = await executePlanRun({
+        config: directConfig,
+        planPath,
+        providers,
+        runId: "run-direct",
+      });
+
+      assert.equal(paused.exitCode, 3);
+      assert.equal(paused.runState.worktreeEnabled, false);
+      assert.equal(paused.runState.worktreePath, repoDir);
+      assert.equal(paused.runState.branch, branchBefore);
+      assert.equal(paused.runState.steps[0]?.commitHash, undefined);
+      await assert.rejects(() => fs.access(path.join(repoDir, ".worktrees")));
+      assert.equal(
+        await fs.readFile(path.join(repoDir, "direct.ts"), "utf8"),
+        "export const direct = 1;\n",
+      );
+
+      // --clean-step must refuse when worktreeEnabled is false
+      await assert.rejects(
+        () =>
+          resumePlanRun({
+            config: directConfig,
+            runId: "run-direct",
+            providers,
+            approve: true,
+            cleanStep: true,
+          }),
+        /Cannot use --clean-step when worktree mode is disabled/,
+      );
+
+      const completed = await resumePlanRun({
+        config: directConfig,
+        runId: "run-direct",
+        providers,
+        approve: true,
+      });
+      assert.equal(completed.exitCode, 0);
+      assert.equal(completed.runState.status, "completed");
+      assert.equal(completed.runState.steps[1]?.commitHash, undefined);
+
+      // Files are on disk in repoDir, HEAD is unchanged (zero commits created)
+      assert.equal(
+        await fs.readFile(path.join(repoDir, "direct2.ts"), "utf8"),
+        "export const direct2 = 2;\n",
+      );
+      const headAfter = (
+        await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoDir })
+      ).stdout.trim();
+      assert.equal(headAfter, headBefore);
     });
   } finally {
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });

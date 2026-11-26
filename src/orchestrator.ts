@@ -4,7 +4,11 @@ import { createProviderForRole } from "./providers/factory.js";
 import { createPlan } from "./agents/planner.js";
 import { collectRepositoryContext } from "./repository/context.js";
 import type { VerificationSummary } from "./repository/verify.js";
-import { loadSkillIndex } from "./skills/loader.js";
+import {
+  loadSelectedSkills,
+  loadSkillIndex,
+  selectSkillsForPlanning,
+} from "./skills/loader.js";
 import { formatMemoryForPrompt, queryMemory } from "./memory/store.js";
 import {
   createPlanArtifact,
@@ -62,17 +66,28 @@ export async function runWorkflow(
 
   const [initialContext, skillIndex, memoryResult] = await Promise.all([
     collectRepositoryContext(config.repositoryPath, config.maxContextCharacters),
-    loadSkillIndex(config.repositoryPath),
+    loadSkillIndex(config.repositoryPath, undefined, {
+      skillDirs: config.skillDirs,
+    }),
     queryMemory(config.repositoryPath, { topic: task }).catch(() => undefined),
   ]);
   const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
+  const plannerMatched = selectSkillsForPlanning(task, undefined, skillIndex);
+  const activePlannerSkills = await loadSelectedSkills(
+    plannerMatched.map((s) => s.name),
+    skillIndex,
+    { role: "planner", maxTotalChars: 12_000 },
+  );
 
   const rawPlan = await createPlan(
     providers.planner,
     task,
     initialContext,
     skillIndex,
-    { memoryContext: memoryContext || undefined },
+    {
+      memoryContext: memoryContext || undefined,
+      activePlannerSkills,
+    },
   );
   const orderedSteps = orderPlanSteps(rawPlan.steps);
   const planArtifact = createPlanArtifact({
@@ -107,6 +122,7 @@ export async function runPlanCommand(options: {
       specPath: options.specPath,
       plannerProvider,
       maxContextCharacters: config.maxContextCharacters,
+      skillDirs: config.skillDirs,
       io: options.io,
     });
   }
@@ -116,6 +132,7 @@ export async function runPlanCommand(options: {
     goal: options.goal ?? "",
     plannerProvider,
     maxContextCharacters: config.maxContextCharacters,
+    skillDirs: config.skillDirs,
     io: options.io,
   });
 }
@@ -134,6 +151,7 @@ export async function runPlanCommandHeadless(options: {
       specPath: options.specPath,
       plannerProvider,
       maxContextCharacters: config.maxContextCharacters,
+      skillDirs: config.skillDirs,
     });
   }
 
@@ -142,6 +160,7 @@ export async function runPlanCommandHeadless(options: {
     goal: options.goal ?? "",
     plannerProvider,
     maxContextCharacters: config.maxContextCharacters,
+    skillDirs: config.skillDirs,
   });
 }
 

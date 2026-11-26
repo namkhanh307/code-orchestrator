@@ -1,6 +1,13 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { toJSONSchema, type z } from "zod";
 
-import { defaultCliRunner, type CliRunner } from "./cli-runner.js";
+import {
+  buildWorkerSubprocessEnv,
+  defaultCliRunner,
+  type CliRunner,
+} from "./cli-runner.js";
 import type {
   ModelProvider,
   ProviderResult,
@@ -22,6 +29,8 @@ export class CopilotCliProvider implements ModelProvider {
     const effort = request.effort ?? this.defaultEffort;
 
     const prompt = [
+      "IMPORTANT: Respond ONLY with valid JSON matching the requested schema. Do not invoke any file, shell, browser, or web tools.",
+      "",
       "SYSTEM INSTRUCTIONS:",
       request.systemPrompt,
       "",
@@ -41,30 +50,42 @@ export class CopilotCliProvider implements ModelProvider {
       "-s",
       "--model",
       this.model,
-      "--allow-all-tools",
       "--no-ask-user",
     ];
 
-    const execResult = await this.runner("copilot", args);
+    const scratchDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), "code-orch-copilot-"),
+    );
 
-    if (execResult.exitCode !== 0) {
-      throw new Error(
-        `copilot exited with code ${execResult.exitCode} for ${request.schemaName}: ${execResult.stderr || execResult.stdout}`,
-      );
+    try {
+      const execResult = await this.runner("copilot", args, {
+        cwd: scratchDir,
+        env: buildWorkerSubprocessEnv(request.env),
+      });
+
+      if (execResult.exitCode !== 0) {
+        throw new Error(
+          `copilot exited with code ${execResult.exitCode} for ${request.schemaName}: ${execResult.stderr || execResult.stdout}`,
+        );
+      }
+
+      const rawText = execResult.stdout.trim();
+      if (!rawText) {
+        throw new Error(
+          `copilot returned empty output for ${request.schemaName}.`,
+        );
+      }
+
+      const parsedJson = extractJsonObject(rawText, request.schemaName);
+      return {
+        provider: "copilot",
+        model: this.model,
+        output: request.schema.parse(parsedJson),
+        rawText,
+      };
+    } finally {
+      await fs.rm(scratchDir, { recursive: true, force: true });
     }
-
-    const rawText = execResult.stdout.trim();
-    if (!rawText) {
-      throw new Error(`copilot returned empty output for ${request.schemaName}.`);
-    }
-
-    const parsedJson = extractJsonObject(rawText, request.schemaName);
-    return {
-      provider: "copilot",
-      model: this.model,
-      output: request.schema.parse(parsedJson),
-      rawText,
-    };
   }
 }
 

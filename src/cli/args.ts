@@ -1,3 +1,5 @@
+import type { SkillRole } from "../skills/loader.js";
+
 export type ParsedCliCommand =
   | { command: "help"; exitCode: 0 | 1 }
   | { command: "setup" }
@@ -42,7 +44,30 @@ export type ParsedCliCommand =
       bugRef?: string;
       json: boolean;
     }
-  | { command: "memory"; action: "verify"; json: boolean };
+  | { command: "memory"; action: "verify"; json: boolean }
+  | {
+      command: "context";
+      mode: "symbol";
+      symbol: string;
+      path?: string;
+      maxChars?: number;
+      relatedLimit?: number;
+      autoIndex: boolean;
+    }
+  | {
+      command: "context";
+      mode: "range";
+      path: string;
+      startLine: number;
+      endLine: number;
+      maxChars?: number;
+    }
+  | {
+      command: "skills";
+      action: "list";
+      role?: SkillRole;
+      json: boolean;
+    };
 
 export function parseCliArgs(argv: string[]): ParsedCliCommand {
   if (argv.length === 0) {
@@ -84,6 +109,14 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
 
   if (head === "memory") {
     return parseMemoryArgs(argv.slice(1));
+  }
+
+  if (head === "context") {
+    return parseContextArgs(argv.slice(1));
+  }
+
+  if (head === "skills") {
+    return parseSkillsArgs(argv.slice(1));
   }
 
   if (head === "plan") {
@@ -334,6 +367,123 @@ function parseMemoryArgs(tokens: string[]): ParsedCliCommand {
   throw new Error(
     `Unknown memory action "${action}". Use query, learn, or verify.`,
   );
+}
+
+function parseContextArgs(tokens: string[]): ParsedCliCommand {
+  let symbol: string | undefined;
+  let filePath: string | undefined;
+  let startLine: number | undefined;
+  let endLine: number | undefined;
+  let maxChars: number | undefined;
+  let relatedLimit: number | undefined;
+  let autoIndex = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === "--symbol") {
+      symbol = takeFlagValue(tokens, i, "--symbol");
+      i++;
+    } else if (token === "--path") {
+      filePath = takeFlagValue(tokens, i, "--path");
+      i++;
+    } else if (token === "--start") {
+      startLine = takePositiveInt(tokens, i, "--start");
+      i++;
+    } else if (token === "--end") {
+      endLine = takePositiveInt(tokens, i, "--end");
+      i++;
+    } else if (token === "--max-chars") {
+      maxChars = takePositiveInt(tokens, i, "--max-chars");
+      i++;
+    } else if (token === "--related-limit") {
+      relatedLimit = takeNonNegativeInt(tokens, i, "--related-limit");
+      i++;
+    } else if (token === "--auto-index") {
+      autoIndex = true;
+    } else {
+      throw new Error(`Unknown flag for context: ${token}`);
+    }
+  }
+
+  const hasRangeFlags = startLine !== undefined || endLine !== undefined;
+  if (symbol && hasRangeFlags) {
+    throw new Error("Cannot combine --symbol with --start or --end in `context`.");
+  }
+
+  if (symbol) {
+    return {
+      command: "context",
+      mode: "symbol",
+      symbol,
+      path: filePath,
+      maxChars,
+      relatedLimit,
+      autoIndex,
+    };
+  }
+
+  if (!filePath || startLine === undefined || endLine === undefined) {
+    throw new Error(
+      "Provide either --symbol <name> or --path <file> --start <n> --end <n> for `context`.",
+    );
+  }
+
+  return {
+    command: "context",
+    mode: "range",
+    path: filePath,
+    startLine,
+    endLine,
+    maxChars,
+  };
+}
+
+function parseSkillsArgs(tokens: string[]): ParsedCliCommand {
+  const action = tokens[0];
+  if (action !== "list") {
+    throw new Error('Provide a skills action: `skills list [--role <role>] [--json]`.');
+  }
+
+  let role: SkillRole | undefined;
+  let json = false;
+
+  for (let i = 1; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === "--role") {
+      const rawRole = takeFlagValue(tokens, i, "--role");
+      if (
+        rawRole !== "conductor" &&
+        rawRole !== "planner" &&
+        rawRole !== "implementer" &&
+        rawRole !== "reviewer"
+      ) {
+        throw new Error(
+          `Invalid --role "${rawRole}". Use conductor, planner, implementer, or reviewer.`,
+        );
+      }
+      role = rawRole;
+      i++;
+    } else if (token === "--json") {
+      json = true;
+    } else {
+      throw new Error(`Unknown flag for skills list: ${token}`);
+    }
+  }
+
+  return { command: "skills", action: "list", role, json };
+}
+
+function takeNonNegativeInt(
+  argv: string[],
+  index: number,
+  flag: string,
+): number {
+  const raw = takeFlagValue(argv, index, flag);
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || String(parsed) !== raw) {
+    throw new Error(`Flag ${flag} requires a non-negative integer.`);
+  }
+  return parsed;
 }
 
 function splitListArg(raw: string): string[] {

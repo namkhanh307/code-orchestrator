@@ -38,6 +38,8 @@ export interface ImplementOptions {
   effort?: ReasoningEffort;
   stepContext?: StepImplementContext;
   finalFixupMode?: boolean;
+  memoryContext?: string;
+  symbolEdgeContext?: string;
 }
 
 export async function createImplementation(
@@ -56,6 +58,12 @@ export async function createImplementation(
     : options.finalFixupMode
       ? "MODE: FINAL BRANCH REVIEW FIXUP — fix every finding from the final branch review across the repository.\n\n"
       : "";
+  const memorySection = options.memoryContext
+    ? `\nSTEP MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${options.memoryContext}\n`
+    : "";
+  const symbolEdgeSection = options.symbolEdgeContext
+    ? `\nSYMBOL & RELATIONSHIP EDGES (PARTIAL LIVE SNAPSHOTS):\n${options.symbolEdgeContext}\n`
+    : "";
   const stepScopeRule = options.stepContext
     ? "\n- When an ACTIVE STEP is provided, produce the smallest change scoped STRICTLY to the ACTIVE STEP and within its declared ownedPaths (if present)."
     : "";
@@ -101,7 +109,7 @@ ${JSON.stringify(plan, null, 2)}
 
 ACTIVE SKILLS:
 ${formatActiveSkills(activeSkills)}
-
+${memorySection}${symbolEdgeSection}
 ${repairSection}REPOSITORY CONTEXT:
 ${repository.content}
 `.trim(),

@@ -26,6 +26,14 @@ const ConfigFileSchema = z.object({
   verifyCommands: z.array(z.string()).optional(),
   maxRetries: z.number().int().min(1).max(10).optional(),
   maxContextCharacters: z.number().int().positive().optional(),
+  skillDirs: z.array(z.string().min(1)).optional(),
+  maxSkillCharacters: z.number().int().positive().optional(),
+  worktree: z
+    .object({
+      enabled: z.boolean(),
+    })
+    .partial()
+    .optional(),
 });
 
 export type RoleConfig = z.infer<typeof RoleConfigSchema>;
@@ -39,6 +47,11 @@ export interface OrchestratorConfig {
   verifyCommands: string[];
   maxRetries: number;
   maxContextCharacters: number;
+  skillDirs?: string[];
+  maxSkillCharacters?: number;
+  worktree?: {
+    enabled: boolean;
+  };
   repositoryPath: string;
 }
 
@@ -64,6 +77,11 @@ export const DEFAULT_CONFIG: Omit<OrchestratorConfig, "repositoryPath"> = {
   verifyCommands: ["npm run typecheck"],
   maxRetries: 3,
   maxContextCharacters: 120_000,
+  skillDirs: [".github/skills", ".skills"],
+  maxSkillCharacters: 24_000,
+  worktree: {
+    enabled: true,
+  },
 };
 
 export interface LoadConfigOptions {
@@ -117,6 +135,21 @@ export async function loadConfig(
       projectJson.maxContextCharacters ??
       globalJson.maxContextCharacters ??
       DEFAULT_CONFIG.maxContextCharacters,
+    skillDirs:
+      projectJson.skillDirs ??
+      globalJson.skillDirs ??
+      DEFAULT_CONFIG.skillDirs,
+    maxSkillCharacters:
+      projectJson.maxSkillCharacters ??
+      globalJson.maxSkillCharacters ??
+      DEFAULT_CONFIG.maxSkillCharacters,
+    worktree: {
+      enabled:
+        projectJson.worktree?.enabled ??
+        globalJson.worktree?.enabled ??
+        DEFAULT_CONFIG.worktree?.enabled ??
+        true,
+    },
     repositoryPath,
   };
 }

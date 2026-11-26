@@ -23,6 +23,7 @@ export interface CreateRunStateInput {
   baseCommit: string;
   orderedSteps: PlanStep[];
   stepApprovalMode: boolean;
+  worktreeEnabled?: boolean;
   approvedScopeDigest?: string;
   now?: Date;
 }
@@ -47,6 +48,7 @@ export function createInitialRunState(input: CreateRunStateInput): RunState {
     baseCommit: input.baseCommit,
     status: "running",
     stepApprovalMode: input.stepApprovalMode,
+    worktreeEnabled: input.worktreeEnabled ?? true,
     currentStepIndex: 0,
     steps: input.orderedSteps.map((step) => ({
       stepId: step.id,

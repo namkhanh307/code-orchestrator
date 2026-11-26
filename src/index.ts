@@ -13,6 +13,11 @@ import {
   verifyMemory,
 } from "./memory/store.js";
 import {
+  getRangeContextPacket,
+  getSymbolContextPacket,
+} from "./repository/symbol-context.js";
+import { loadSkillIndex } from "./skills/loader.js";
+import {
   getWorkflowStatus,
   resumeWorkflow,
   runApprovedPlanWorkflow,
@@ -42,6 +47,9 @@ Usage:
   code-orchestrator memory query "<topic>"           Query source-backed project memory
   code-orchestrator memory learn --domain ...        Record a candidate or verified memory lesson
   code-orchestrator memory verify                    Validate memory schemas, references, and freshness
+  code-orchestrator context --symbol <name>          Retrieve bounded symbol/edge packet via Garf
+  code-orchestrator context --path <f> --start <n> --end <n>  Retrieve bounded source line range
+  code-orchestrator skills list [--role <role>]      List available skills across global & repo dirs
 `.trim();
 
 async function main(): Promise<void> {
@@ -142,6 +150,55 @@ async function main(): Promise<void> {
       }
     }
     process.exitCode = verifyResult.exitCode;
+    return;
+  }
+
+  if (parsed.command === "context") {
+    const projectRoot = process.cwd();
+    const packet =
+      parsed.mode === "symbol"
+        ? await getSymbolContextPacket(projectRoot, {
+            symbol: parsed.symbol,
+            path: parsed.path,
+            maxChars: parsed.maxChars,
+            relatedLimit: parsed.relatedLimit,
+            autoIndex: parsed.autoIndex,
+          })
+        : await getRangeContextPacket(projectRoot, {
+            path: parsed.path,
+            startLine: parsed.startLine,
+            endLine: parsed.endLine,
+            maxChars: parsed.maxChars,
+          });
+    console.log(packet.text);
+    process.exitCode = packet.exitCode;
+    return;
+  }
+
+  if (parsed.command === "skills") {
+    const config = await loadConfig();
+    const skills = await loadSkillIndex(config.repositoryPath, undefined, {
+      skillDirs: config.skillDirs,
+      includeConductorSkills: true,
+      role: parsed.role,
+    });
+    if (parsed.json) {
+      console.log(JSON.stringify(skills, null, 2));
+      return;
+    }
+    if (skills.length === 0) {
+      console.log("No matching skills found.");
+      return;
+    }
+    for (const skill of skills) {
+      const rolesTag =
+        skill.roles && skill.roles.length > 0
+          ? ` [${skill.roles.join(", ")}]`
+          : skill.audience === "conductor"
+            ? " [conductor]"
+            : "";
+      console.log(`${skill.name}${rolesTag} — ${skill.description}`);
+    }
     return;
   }
 
@@ -340,11 +397,18 @@ async function main(): Promise<void> {
 }
 
 function printStepExecutionSummary(result: StepExecutionResult): void {
+  const worktreeEnabled = result.runState.worktreeEnabled ?? true;
+
   console.log("\n========== WORKFLOW SUMMARY ==========");
   console.log(`Run ID:   ${result.runState.runId}`);
   console.log(`Status:   ${result.runState.status}`);
   console.log(`Branch:   ${result.runState.branch}`);
-  console.log(`Worktree: ${result.runState.worktreePath}`);
+  if (worktreeEnabled) {
+    console.log(`Worktree: ${result.runState.worktreePath}`);
+  } else {
+    console.log("Mode:     direct (current branch, uncommitted)");
+    console.log(`Directory: ${result.runState.worktreePath}`);
+  }
   console.log(
     `Progress: ${result.runState.currentStepIndex}/${result.runState.steps.length} step(s)`,
   );
@@ -365,7 +429,11 @@ function printStepExecutionSummary(result: StepExecutionResult): void {
     );
   } else if (result.runState.status === "paused_for_approval") {
     console.log("\nExecution paused for step approval:");
-    console.log(`  Inspect:  git diff HEAD..${result.runState.branch}`);
+    console.log(
+      worktreeEnabled
+        ? `  Inspect:  git diff HEAD..${result.runState.branch}`
+        : "  Inspect:  git diff",
+    );
     console.log(
       `  Resume:   code-orchestrator resume ${result.runState.runId} --approve`,
     );
@@ -373,14 +441,30 @@ function printStepExecutionSummary(result: StepExecutionResult): void {
     console.log("\nExecution paused on failure:");
     console.log(`  Status:   code-orchestrator status ${result.runState.runId}`);
     console.log(`  Retry:    code-orchestrator resume ${result.runState.runId}`);
-    console.log(
-      `  Reset:    code-orchestrator resume ${result.runState.runId} --clean-step`,
-    );
+    if (worktreeEnabled) {
+      console.log(
+        `  Reset:    code-orchestrator resume ${result.runState.runId} --clean-step`,
+      );
+    }
   } else if (result.runState.status === "completed") {
-    console.log("\nNext steps (HITL review):");
-    console.log(`  git diff HEAD..${result.runState.branch}`);
-    console.log(`  git merge --ff-only ${result.runState.branch}`);
-    console.log(`  git worktree remove "${result.runState.worktreePath}"`);
+    if (
+      result.runState.learnedCandidates &&
+      result.runState.learnedCandidates.length > 0
+    ) {
+      console.log(
+        `\nCaptured ${result.runState.learnedCandidates.length} candidate memory lesson(s): ${result.runState.learnedCandidates.map((c) => `${c.domain}/${c.id}`).join(", ")}`,
+      );
+    }
+    if (worktreeEnabled) {
+      console.log("\nNext steps (HITL review):");
+      console.log(`  git diff HEAD..${result.runState.branch}`);
+      console.log(`  git merge --ff-only ${result.runState.branch}`);
+      console.log(`  git worktree remove "${result.runState.worktreePath}"`);
+    } else {
+      console.log("\nNext steps (changes left uncommitted on current branch):");
+      console.log("  git status -s");
+      console.log("  git diff");
+    }
   }
 }
 

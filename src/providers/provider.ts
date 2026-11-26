@@ -10,6 +10,7 @@ export interface StructuredGenerationRequest<TSchema extends z.ZodType> {
   schemaName: string;
   schema: TSchema;
   effort?: ReasoningEffort;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface ProviderResult<T> {

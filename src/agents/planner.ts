@@ -8,12 +8,17 @@ import {
 
 import type { ModelProvider } from "../providers/provider.js";
 import type { RepositoryContext } from "../repository/context.js";
-import type { SkillSummary } from "../skills/loader.js";
+import {
+  formatActiveSkills,
+  type LoadedSkill,
+  type SkillSummary,
+} from "../skills/loader.js";
 
 export interface CreatePlanOptions {
   decisions?: PlanDecision[];
   specContent?: string;
   memoryContext?: string;
+  activePlannerSkills?: LoadedSkill[];
 }
 
 export async function createClarificationQuestions(
@@ -24,6 +29,7 @@ export async function createClarificationQuestions(
     priorDecisions?: PlanDecision[];
     specContent?: string;
     memoryContext?: string;
+    activePlannerSkills?: LoadedSkill[];
   } = {},
 ): Promise<ClarificationRound> {
   const specSection = options.specContent
@@ -32,6 +38,10 @@ export async function createClarificationQuestions(
   const memorySection = options.memoryContext
     ? `\nPROJECT MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${options.memoryContext}\n`
     : "";
+  const plannerSkillsSection =
+    options.activePlannerSkills && options.activePlannerSkills.length > 0
+      ? `\nACTIVE PLANNER SKILLS:\n${formatActiveSkills(options.activePlannerSkills)}\n`
+      : "";
   const priorDecisionsSection = formatDecisions(options.priorDecisions ?? []);
 
   const result = await provider.generateStructured({
@@ -51,7 +61,7 @@ Rules:
     userPrompt: `
 TASK / GOAL:
 ${task}
-${specSection}${memorySection}
+${specSection}${memorySection}${plannerSkillsSection}
 PRIOR HUMAN DECISIONS:
 ${priorDecisionsSection}
 
@@ -77,7 +87,13 @@ export async function createPlan(
     availableSkills.length === 0
       ? "None"
       : availableSkills
-          .map((skill) => `- ${skill.name}: ${skill.description}`)
+          .map((skill) => {
+            const rolesLabel =
+              skill.roles && skill.roles.length > 0
+                ? ` [roles: ${skill.roles.join(", ")}]`
+                : "";
+            return `- ${skill.name}${rolesLabel}: ${skill.description}`;
+          })
           .join("\n");
 
   const decisionsSection = formatDecisions(options.decisions ?? []);
@@ -87,6 +103,10 @@ export async function createPlan(
   const memorySection = options.memoryContext
     ? `\nPROJECT MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${options.memoryContext}\n`
     : "";
+  const plannerSkillsSection =
+    options.activePlannerSkills && options.activePlannerSkills.length > 0
+      ? `\nACTIVE PLANNER SKILLS:\n${formatActiveSkills(options.activePlannerSkills)}\n`
+      : "";
 
   const result = await provider.generateStructured({
     schemaName: "task_plan",
@@ -102,8 +122,11 @@ Rules:
 - Do not write implementation code.
 - Do not invent files that are not needed.
 - Prefer modifying existing patterns over introducing new abstractions.
+- Follow any ACTIVE PLANNER SKILLS contracts while decomposing steps and defining boundaries.
 - Decompose non-trivial work into small, sequentially verifiable steps with explicit dependencies and measurable acceptanceCriteria.
 - Populate ownedPaths with literal repository-relative file or directory paths (no globs or wildcards) and outOfScope when step boundaries are clear.
+- Populate contextFiles with the small set of read-only reference files (interfaces, types, schemas, direct callers, test helpers) each step needs so workers receive focused context instead of full-repo dumps.
+- Assign step-specific implementer skill names in step.skills (avoid mixing unrelated backend/UI skills across steps) and reviewer skill names in step.reviewSkills or plan.reviewSkills when specialized review skills exist.
 - Scope verifyCommands proportionally to changed behavior and directly affected consumers/contracts rather than running unrelated suites by habit.
 - Respect all HUMAN DECISIONS and any SOURCE SPECIFICATION provided.
 - Treat PROJECT MEMORY strictly as navigation hints; verify claims against current repository source before relying on them.
@@ -116,7 +139,7 @@ Rules:
     userPrompt: `
 TASK:
 ${task}
-${specSection}${memorySection}
+${specSection}${memorySection}${plannerSkillsSection}
 HUMAN DECISIONS:
 ${decisionsSection}
 

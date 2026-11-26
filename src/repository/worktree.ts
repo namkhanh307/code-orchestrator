@@ -7,6 +7,28 @@ import { pathExists } from "../cli/fs-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
+const WORKTREE_DIFF_EXCLUDED_PATHSPECS = [
+  ":!.code-orchestrator/garf-index.json",
+  ":!garf-index.json",
+  ":!.code-orchestrator/plans",
+  ":!.code-orchestrator/runs",
+  ":!.code-orchestrator/memory",
+];
+
+function isExcludedOrchestratorDiffPath(repoRelativePath: string): boolean {
+  const norm = repoRelativePath.replace(/\\/g, "/");
+  return (
+    norm === "garf-index.json" ||
+    norm === ".code-orchestrator/garf-index.json" ||
+    norm === ".code-orchestrator/plans" ||
+    norm.startsWith(".code-orchestrator/plans/") ||
+    norm === ".code-orchestrator/runs" ||
+    norm.startsWith(".code-orchestrator/runs/") ||
+    norm === ".code-orchestrator/memory" ||
+    norm.startsWith(".code-orchestrator/memory/")
+  );
+}
+
 export interface WorktreeHandle {
   runId: string;
   branch: string;
@@ -108,11 +130,29 @@ async function getDiffAgainstTarget(
   baseRef: string | undefined,
   maxChars: number,
 ): Promise<WorktreeDiff> {
-  // Intent-to-add ensures newly created untracked files are included in git diff
-  await execFileAsync("git", ["add", "-N", "."], { cwd: worktreePath });
+  // Intent-to-add non-ignored, non-orchestrator-metadata untracked files so git diff includes them
+  const untrackedRes = await execFileAsync(
+    "git",
+    ["ls-files", "--others", "--exclude-standard"],
+    { cwd: worktreePath },
+  );
+  const untrackedToMark = untrackedRes.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !isExcludedOrchestratorDiffPath(line));
 
-  const statArgs = baseRef ? ["diff", "--stat", baseRef] : ["diff", "--stat"];
-  const diffArgs = baseRef ? ["diff", baseRef] : ["diff"];
+  if (untrackedToMark.length > 0) {
+    await execFileAsync("git", ["add", "-N", "--", ...untrackedToMark], {
+      cwd: worktreePath,
+    });
+  }
+
+  const statArgs = baseRef
+    ? ["diff", "--stat", baseRef, "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS]
+    : ["diff", "--stat", "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS];
+  const diffArgs = baseRef
+    ? ["diff", baseRef, "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS]
+    : ["diff", "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS];
 
   const [statRes, diffRes] = await Promise.all([
     execFileAsync("git", statArgs, { cwd: worktreePath }),
@@ -170,6 +210,18 @@ export async function commitWorktreeChanges(
   message: string,
 ): Promise<WorktreeCommitResult> {
   await execFileAsync("git", ["add", "-A"], { cwd: worktreePath });
+  await execFileAsync(
+    "git",
+    [
+      "reset",
+      "--quiet",
+      "--",
+      ".code-orchestrator/garf-index.json",
+      "garf-index.json",
+    ],
+    { cwd: worktreePath },
+  ).catch(() => undefined);
+
   const statusRes = await execFileAsync("git", ["status", "--porcelain"], {
     cwd: worktreePath,
   });

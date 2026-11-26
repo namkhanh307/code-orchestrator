@@ -4,7 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { collectRepositoryContext } from "../../src/repository/context.js";
+import {
+  collectRepositoryContext,
+  collectScopedRepositoryContext,
+} from "../../src/repository/context.js";
 
 test("collectRepositoryContext prioritizes src and tests over plan docs and ignores worktrees/memory", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-ctx-"));
@@ -95,6 +98,31 @@ test("collectRepositoryContext prioritizes src and tests over plan docs and igno
     );
     assert.ok(fullCtx.files.includes("src/styles.css"));
     assert.ok(fullCtx.files.includes("src/styles.scss"));
+
+    // Add an unrelated file and verify scoped context includes tree + focused/anchor files only
+    await fs.writeFile(
+      path.join(tempRoot, "src", "unrelated.ts"),
+      "export const unrelatedBodyMarker = 'SHOULD_NOT_APPEAR_IN_SCOPED_BODY';\n",
+      "utf8",
+    );
+    const scoped = await collectScopedRepositoryContext(tempRoot, {
+      maxCharacters: 50_000,
+      focusPaths: ["src/index.ts"],
+    });
+    assert.match(scoped.content, /REPOSITORY FILE TREE \(paths only\)/);
+    assert.match(scoped.content, /- src\/unrelated\.ts/);
+    assert.equal(scoped.content.includes("SHOULD_NOT_APPEAR_IN_SCOPED_BODY"), false);
+    assert.ok(scoped.files.includes("src/index.ts"));
+    assert.ok(scoped.files.includes("AGENTS.md"));
+    assert.ok(scoped.files.includes("package.json"));
+    assert.equal(scoped.files.includes("src/unrelated.ts"), false);
+
+    // Empty focusPaths falls back to full repository context collection
+    const fallback = await collectScopedRepositoryContext(tempRoot, {
+      maxCharacters: 50_000,
+      focusPaths: [],
+    });
+    assert.ok(fallback.files.includes("src/unrelated.ts"));
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }

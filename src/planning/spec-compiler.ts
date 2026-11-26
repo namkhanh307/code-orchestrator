@@ -15,6 +15,7 @@ export async function compileSpecFileToPlan(input: {
   specPath: string;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
+  skillDirs?: string[];
   io: PromptIO;
 }): Promise<InteractivePlanResult> {
   const resolvedSpecPath = path.resolve(input.projectRoot, input.specPath);
@@ -32,6 +33,7 @@ export async function compileSpecFileToPlan(input: {
     maxClarificationRounds: 1,
     plannerProvider: input.plannerProvider,
     maxContextCharacters: input.maxContextCharacters,
+    skillDirs: input.skillDirs,
     io: input.io,
   });
 }
@@ -41,6 +43,7 @@ export async function compileSpecToPlanHeadless(input: {
   specPath: string;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
+  skillDirs?: string[];
 }): Promise<HeadlessPlanResult> {
   const resolvedSpecPath = path.resolve(input.projectRoot, input.specPath);
   const specContent = (await fs.readFile(resolvedSpecPath, "utf8")).trim();
@@ -56,5 +59,6 @@ export async function compileSpecToPlanHeadless(input: {
     sourceSpecPath: input.specPath,
     plannerProvider: input.plannerProvider,
     maxContextCharacters: input.maxContextCharacters,
+    skillDirs: input.skillDirs,
   });
 }

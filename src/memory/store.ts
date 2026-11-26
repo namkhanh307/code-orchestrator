@@ -53,6 +53,7 @@ export interface LearnMemoryInput {
   id: string;
   summary: string;
   sourceFiles: string[];
+  sourceRoot?: string;
   keywords?: string[];
   paths?: string[];
   references?: string[];
@@ -171,6 +172,115 @@ export async function queryMemory(
   };
 }
 
+export async function queryMemoryForPaths(
+  projectRoot: string,
+  options: {
+    topics?: string[];
+    paths?: string[];
+    maxDomains?: number;
+    maxLessonsPerDomain?: number;
+  },
+): Promise<MemoryQueryResult> {
+  const maxDomains = options.maxDomains ?? 2;
+  const maxLessonsPerDomain = options.maxLessonsPerDomain ?? 5;
+  const memoryDir = getProjectMemoryDir(projectRoot);
+  const indexPath = path.join(memoryDir, "index.json");
+  const topicLabel =
+    [...(options.topics ?? []), ...(options.paths ?? [])]
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(" | ") || "step";
+
+  if (!(await pathExists(indexPath))) {
+    return {
+      topic: topicLabel,
+      domains: [],
+      omittedDomains: 0,
+    };
+  }
+
+  const rawIndex = await fs.readFile(indexPath, "utf8");
+  const index = MemoryIndexSchema.parse(JSON.parse(rawIndex));
+  const queryInputs = Array.from(
+    new Set(
+      [...(options.topics ?? []), ...(options.paths ?? [])]
+        .map((q) => q.trim())
+        .filter(Boolean),
+    ),
+  );
+
+  if (queryInputs.length === 0) {
+    return {
+      topic: topicLabel,
+      domains: [],
+      omittedDomains: 0,
+    };
+  }
+
+  const scored = index.domains
+    .map((entry) => {
+      let score = 0;
+      for (const queryText of queryInputs) {
+        score += scoreIndexEntry(
+          entry,
+          tokenizeWords(queryText),
+          normalizeRepoRelativePath(queryText).toLowerCase(),
+        );
+      }
+      return { entry, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort(
+      (a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id),
+    );
+
+  const selected = scored.slice(0, maxDomains);
+  const omittedDomains = Math.max(0, scored.length - selected.length);
+  const domains: MemoryQueryDomainMatch[] = [];
+
+  for (const item of selected) {
+    const domainPath = path.join(memoryDir, "domains", `${item.entry.id}.json`);
+    if (!(await pathExists(domainPath))) {
+      continue;
+    }
+
+    const rawCard = await fs.readFile(domainPath, "utf8");
+    const card = MemoryDomainCardSchema.parse(JSON.parse(rawCard));
+
+    const sortedLessons = [...card.lessons].sort((a, b) => {
+      return (
+        lessonPriority(a.status) - lessonPriority(b.status) ||
+        a.id.localeCompare(b.id)
+      );
+    });
+    const visibleLessons = sortedLessons.slice(0, maxLessonsPerDomain);
+    const omittedLessons = Math.max(
+      0,
+      sortedLessons.length - visibleLessons.length,
+    );
+
+    const lessonsWithFreshness: MemoryQueryLesson[] = [];
+    for (const lesson of visibleLessons) {
+      const freshness = await checkLessonFreshness(projectRoot, lesson);
+      lessonsWithFreshness.push({ lesson, freshness });
+    }
+
+    domains.push({
+      id: card.id,
+      references: card.references,
+      lessons: lessonsWithFreshness,
+      omittedLessons,
+      score: item.score,
+    });
+  }
+
+  return {
+    topic: topicLabel,
+    domains,
+    omittedDomains,
+  };
+}
+
 export async function learnMemory(
   projectRoot: string,
   input: LearnMemoryInput,
@@ -178,6 +288,7 @@ export async function learnMemory(
   const domainId = MemoryIdSchema.parse(input.domain);
   const lessonId = MemoryIdSchema.parse(input.id);
   const status: MemoryLessonStatus = input.status ?? "candidate";
+  const sourceRoot = input.sourceRoot ?? projectRoot;
 
   if (input.sourceFiles.length === 0) {
     throw new Error("At least one source file is required when learning a memory lesson.");
@@ -188,8 +299,8 @@ export async function learnMemory(
 
   for (const rawSource of input.sourceFiles) {
     const normalized = normalizeRepoRelativePath(rawSource);
-    const absolute = resolveSafePath(projectRoot, normalized);
-    await assertNoSymlinkInPath(projectRoot, absolute);
+    const absolute = resolveSafePath(sourceRoot, normalized);
+    await assertNoSymlinkInPath(sourceRoot, absolute);
 
     const stat = await fs.lstat(absolute).catch(() => undefined);
     if (!stat || !stat.isFile()) {
@@ -208,11 +319,11 @@ export async function learnMemory(
 
   for (const rawRef of input.references ?? []) {
     const normalizedRef = normalizeRepoRelativePath(rawRef);
-    const absoluteRef = resolveSafePath(projectRoot, normalizedRef);
-    await assertNoSymlinkInPath(projectRoot, absoluteRef);
+    const absoluteRef = resolveSafePath(sourceRoot, normalizedRef);
+    await assertNoSymlinkInPath(sourceRoot, absoluteRef);
   }
 
-  const provenance = await collectGitProvenance(projectRoot, normalizedPaths);
+  const provenance = await collectGitProvenance(sourceRoot, normalizedPaths);
   const memoryDir = getProjectMemoryDir(projectRoot);
   const lockPath = path.join(memoryDir, ".write.lock");
   const indexPath = path.join(memoryDir, "index.json");

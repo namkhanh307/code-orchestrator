@@ -9,7 +9,11 @@ import { formatMemoryForPrompt, queryMemory } from "../memory/store.js";
 import type { ModelProvider } from "../providers/provider.js";
 import { collectRepositoryContext } from "../repository/context.js";
 import type { PlanArtifact, PlanDecision } from "../schemas/plan.js";
-import { loadSkillIndex } from "../skills/loader.js";
+import {
+  loadSelectedSkills,
+  loadSkillIndex,
+  selectSkillsForPlanning,
+} from "../skills/loader.js";
 import {
   approvePlanArtifact,
   createPlanArtifact,
@@ -104,6 +108,7 @@ export async function runInteractivePlan(input: {
   maxClarificationRounds?: number;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
+  skillDirs?: string[];
   io: PromptIO;
 }): Promise<InteractivePlanResult> {
   if (!input.io.isInteractive) {
@@ -115,10 +120,20 @@ export async function runInteractivePlan(input: {
   const maxRounds = input.maxClarificationRounds ?? 2;
   const [repoContext, skillIndex, memoryResult] = await Promise.all([
     collectRepositoryContext(input.projectRoot, input.maxContextCharacters),
-    loadSkillIndex(input.projectRoot),
+    loadSkillIndex(input.projectRoot, undefined, { skillDirs: input.skillDirs }),
     queryMemory(input.projectRoot, { topic: input.goal }).catch(() => undefined),
   ]);
   const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
+  const plannerMatched = selectSkillsForPlanning(
+    input.goal,
+    input.specContent,
+    skillIndex,
+  );
+  const activePlannerSkills = await loadSelectedSkills(
+    plannerMatched.map((s) => s.name),
+    skillIndex,
+    { role: "planner", maxTotalChars: 12_000 },
+  );
 
   const decisions: PlanDecision[] = [];
 
@@ -134,6 +149,7 @@ export async function runInteractivePlan(input: {
         priorDecisions: decisions,
         specContent: input.specContent,
         memoryContext: memoryContext || undefined,
+        activePlannerSkills,
       },
     );
 
@@ -182,6 +198,7 @@ export async function runInteractivePlan(input: {
       decisions,
       specContent: input.specContent,
       memoryContext: memoryContext || undefined,
+      activePlannerSkills,
     },
   );
 
@@ -251,13 +268,24 @@ export async function runHeadlessPlan(input: {
   decisions?: PlanDecision[];
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
+  skillDirs?: string[];
 }): Promise<HeadlessPlanResult> {
   const [repoContext, skillIndex, memoryResult] = await Promise.all([
     collectRepositoryContext(input.projectRoot, input.maxContextCharacters),
-    loadSkillIndex(input.projectRoot),
+    loadSkillIndex(input.projectRoot, undefined, { skillDirs: input.skillDirs }),
     queryMemory(input.projectRoot, { topic: input.goal }).catch(() => undefined),
   ]);
   const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
+  const plannerMatched = selectSkillsForPlanning(
+    input.goal,
+    input.specContent,
+    skillIndex,
+  );
+  const activePlannerSkills = await loadSelectedSkills(
+    plannerMatched.map((s) => s.name),
+    skillIndex,
+    { role: "planner", maxTotalChars: 12_000 },
+  );
 
   const taskPlan = await createPlan(
     input.plannerProvider,
@@ -268,6 +296,7 @@ export async function runHeadlessPlan(input: {
       decisions: input.decisions ?? [],
       specContent: input.specContent,
       memoryContext: memoryContext || undefined,
+      activePlannerSkills,
     },
   );
 

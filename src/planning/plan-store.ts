@@ -80,12 +80,13 @@ export function validateStepOwnedPaths(steps: PlanStep[]): void {
 export function computePlanScopeDigest(
   plan: Pick<
     PlanArtifact,
-    "objective" | "selectedSkills" | "validationCommands" | "steps"
+    "objective" | "selectedSkills" | "reviewSkills" | "validationCommands" | "steps"
   >,
 ): string {
   const canonicalPayload = {
     objective: plan.objective,
     selectedSkills: [...plan.selectedSkills],
+    reviewSkills: plan.reviewSkills ? [...plan.reviewSkills] : [],
     validationCommands: [...plan.validationCommands],
     steps: plan.steps.map((step) => ({
       id: step.id,
@@ -94,7 +95,12 @@ export function computePlanScopeDigest(
       ownedPaths: step.ownedPaths
         ? step.ownedPaths.map((item) => normalizeRepoRelativePath(item))
         : [],
+      contextFiles: step.contextFiles
+        ? step.contextFiles.map((item) => normalizeRepoRelativePath(item))
+        : [],
       outOfScope: step.outOfScope ? [...step.outOfScope] : [],
+      skills: step.skills ? [...step.skills] : [],
+      reviewSkills: step.reviewSkills ? [...step.reviewSkills] : [],
       acceptanceCriteria: [...step.acceptanceCriteria],
       dependencies: [...step.dependencies],
       requiresApproval: step.requiresApproval ?? false,

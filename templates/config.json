@@ -17,6 +17,9 @@
       "effort": "medium"
     }
   },
+  "worktree": {
+    "enabled": true
+  },
   "verifyCommands": ["npm run typecheck"],
   "maxRetries": 3,
   "maxContextCharacters": 120000

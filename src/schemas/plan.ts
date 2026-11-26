@@ -5,7 +5,10 @@ export const PlanStepSchema = z.object({
   description: z.string().min(1),
   expectedFiles: z.array(z.string()),
   ownedPaths: z.array(z.string().min(1)).optional(),
+  contextFiles: z.array(z.string().min(1)).optional(),
   outOfScope: z.array(z.string().min(1)).optional(),
+  skills: z.array(z.string().min(1)).optional(),
+  reviewSkills: z.array(z.string().min(1)).optional(),
   acceptanceCriteria: z.array(z.string()).min(1),
   dependencies: z.array(z.string()),
   requiresApproval: z.boolean().optional(),
@@ -17,6 +20,7 @@ export const TaskPlanSchema = z.object({
   assumptions: z.array(z.string()),
   risks: z.array(z.string()),
   selectedSkills: z.array(z.string()),
+  reviewSkills: z.array(z.string().min(1)).optional(),
   steps: z.array(PlanStepSchema).min(1),
   validationCommands: z.array(z.string()),
 });

@@ -5,10 +5,20 @@ import {
   type CompletedStepSummary,
   type RepairContext,
 } from "../agents/implementer.js";
-import { reviewBranch, reviewStep } from "../agents/reviewer.js";
+import { reviewBranch, reviewStep, enforceReviewDoDGate } from "../agents/reviewer.js";
+import {
+  formatMemoryForPrompt,
+  learnMemory,
+  queryMemoryForPaths,
+} from "../memory/store.js";
+import { RECURSION_DEPTH_ENV } from "../providers/cli-runner.js";
 import type { ModelProvider } from "../providers/provider.js";
 import { applyChanges } from "../repository/changes.js";
-import { collectRepositoryContext } from "../repository/context.js";
+import { collectScopedRepositoryContext } from "../repository/context.js";
+import {
+  collectStepSymbolEdgeContext,
+  type GarfRunner,
+} from "../repository/symbol-context.js";
 import {
   runVerificationCommands,
   type VerificationSummary,
@@ -16,6 +26,7 @@ import {
 import {
   commitWorktreeChanges,
   createWorktree,
+  generateRunId,
   getBranchDiff,
   getCurrentBranch,
   getHeadCommit,
@@ -31,7 +42,10 @@ import {
 } from "../planning/plan-store.js";
 import type { ImplementationResult } from "../schemas/implementation.js";
 import type { PlanArtifact, PlanStep } from "../schemas/plan.js";
-import type { CodeReview } from "../schemas/review.js";
+import type {
+  CandidateLessonSuggestion,
+  CodeReview,
+} from "../schemas/review.js";
 import type { RunState } from "../schemas/run-state.js";
 import {
   loadSelectedSkills,
@@ -45,7 +59,7 @@ import {
   syncRunStateSteps,
 } from "./run-store.js";
 
-export const RECURSION_DEPTH_ENV = "CODE_ORCHESTRATOR_DEPTH";
+export { RECURSION_DEPTH_ENV };
 export const MAX_RECURSION_DEPTH = 1;
 
 export function assertRecursionDepthAllowed(
@@ -83,6 +97,7 @@ export async function executePlanRun(input: {
   providers: StepExecutorProviders;
   stepApprovalMode?: boolean;
   runId?: string;
+  garfRunner?: GarfRunner;
 }): Promise<StepExecutionResult> {
   const currentDepth = assertRecursionDepthAllowed();
 
@@ -96,19 +111,39 @@ export async function executePlanRun(input: {
   const orderedSteps = orderPlanSteps(plan.steps);
   validateStepOwnedPaths(orderedSteps);
   const approvedScopeDigest = computePlanScopeDigest(plan);
+  const worktreeEnabled = input.config.worktree?.enabled ?? true;
 
-  const worktree = await createWorktree(input.config.repositoryPath, input.runId);
-  const baseCommit = await getHeadCommit(worktree.worktreePath);
+  let runId: string;
+  let branch: string;
+  let worktreePath: string;
+  let baseCommit: string;
+
+  if (worktreeEnabled) {
+    const worktree = await createWorktree(
+      input.config.repositoryPath,
+      input.runId,
+    );
+    runId = worktree.runId;
+    branch = worktree.branch;
+    worktreePath = worktree.worktreePath;
+    baseCommit = await getHeadCommit(worktree.worktreePath);
+  } else {
+    runId = input.runId ?? generateRunId();
+    worktreePath = input.config.repositoryPath;
+    branch = await getCurrentBranch(worktreePath);
+    baseCommit = await getHeadCommit(worktreePath);
+  }
 
   const runState = createInitialRunState({
-    runId: worktree.runId,
+    runId,
     planId: plan.id,
     planPath: input.planPath,
-    branch: worktree.branch,
-    worktreePath: worktree.worktreePath,
+    branch,
+    worktreePath,
     baseCommit,
     orderedSteps,
     stepApprovalMode: input.stepApprovalMode ?? false,
+    worktreeEnabled,
     approvedScopeDigest,
   });
   await saveRunState(input.config.repositoryPath, runState);
@@ -120,6 +155,7 @@ export async function executePlanRun(input: {
     runState,
     providers: input.providers,
     currentDepth,
+    garfRunner: input.garfRunner,
   });
 }
 
@@ -130,6 +166,7 @@ export async function resumePlanRun(input: {
   note?: string;
   approve?: boolean;
   cleanStep?: boolean;
+  garfRunner?: GarfRunner;
 }): Promise<StepExecutionResult> {
   const currentDepth = assertRecursionDepthAllowed();
 
@@ -177,7 +214,13 @@ export async function resumePlanRun(input: {
   const previousStatus = runState.status;
   runState = syncRunStateSteps(runState, orderedSteps);
 
+  const worktreeEnabled = runState.worktreeEnabled ?? true;
   if (input.cleanStep) {
+    if (!worktreeEnabled) {
+      throw new Error(
+        "Cannot use --clean-step when worktree mode is disabled (running directly on the current branch) because it would discard uncommitted changes. Revert specific files manually instead.",
+      );
+    }
     await resetWorktreeUncommitted(runState.worktreePath);
   }
 
@@ -214,6 +257,7 @@ export async function resumePlanRun(input: {
     runState,
     providers: input.providers,
     currentDepth,
+    garfRunner: input.garfRunner,
   });
 }
 
@@ -224,15 +268,16 @@ async function driveExecutionLoop(input: {
   runState: RunState;
   providers: StepExecutorProviders;
   currentDepth: number;
+  garfRunner?: GarfRunner;
 }): Promise<StepExecutionResult> {
   const { config, plan, orderedSteps, providers, currentDepth } = input;
   const runState = input.runState;
+  const useWorktree = runState.worktreeEnabled ?? true;
 
-  const skillIndex = await loadSkillIndex(runState.worktreePath);
-  const activeSkills = await loadSelectedSkills(
-    plan.selectedSkills,
-    skillIndex,
-  );
+  const maxSkillChars = config.maxSkillCharacters ?? 24_000;
+  const skillIndex = await loadSkillIndex(runState.worktreePath, undefined, {
+    skillDirs: config.skillDirs,
+  });
   const verifyEnv: NodeJS.ProcessEnv = {
     ...process.env,
     [RECURSION_DEPTH_ENV]: String(currentDepth + 1),
@@ -254,6 +299,41 @@ async function driveExecutionLoop(input: {
         ? step.verifyCommands
         : config.verifyCommands;
 
+    const stepImplSkillNames =
+      step.skills && step.skills.length > 0 ? step.skills : plan.selectedSkills;
+    const stepReviewSkillNames =
+      step.reviewSkills && step.reviewSkills.length > 0
+        ? step.reviewSkills
+        : plan.reviewSkills && plan.reviewSkills.length > 0
+          ? plan.reviewSkills
+          : stepImplSkillNames;
+    const [stepImplSkills, stepReviewSkills] = await Promise.all([
+      loadSelectedSkills(stepImplSkillNames, skillIndex, {
+        role: "implementer",
+        maxTotalChars: maxSkillChars,
+      }),
+      loadSelectedSkills(stepReviewSkillNames, skillIndex, {
+        role: "reviewer",
+        maxTotalChars: maxSkillChars,
+      }),
+    ]);
+
+    const stepPaths = [
+      ...(step.ownedPaths ?? []),
+      ...step.expectedFiles,
+      ...(step.contextFiles ?? []),
+    ];
+    const stepMemoryResult = await queryMemoryForPaths(
+      config.repositoryPath,
+      {
+        topics: [step.description],
+        paths: stepPaths,
+      },
+    ).catch(() => undefined);
+    const stepMemoryContext = stepMemoryResult
+      ? formatMemoryForPrompt(stepMemoryResult)
+      : "";
+
     let repairContext: RepairContext | undefined;
     let stepSucceeded = false;
 
@@ -274,10 +354,25 @@ async function driveExecutionLoop(input: {
           ? config.roles.implementer.retryEffort
           : config.roles.implementer.effort;
 
-      const repoContext = await collectRepositoryContext(
-        runState.worktreePath,
-        config.maxContextCharacters,
-      );
+      const focusPaths = [
+        ...(step.ownedPaths ?? []),
+        ...step.expectedFiles,
+        ...(step.contextFiles ?? []),
+        ...(repairContext?.previousReview?.findings
+          .map((f) => f.file)
+          .filter((file): file is string => Boolean(file)) ?? []),
+      ];
+
+      const [repoContext, stepEdgeContext] = await Promise.all([
+        collectScopedRepositoryContext(runState.worktreePath, {
+          maxCharacters: config.maxContextCharacters,
+          focusPaths,
+        }),
+        collectStepSymbolEdgeContext(runState.worktreePath, {
+          targetPaths: focusPaths,
+          runner: input.garfRunner,
+        }).catch(() => ""),
+      ]);
 
       lastImplementation = await createImplementation(
         providers.implementer,
@@ -285,9 +380,11 @@ async function driveExecutionLoop(input: {
         plan,
         repoContext,
         {
-          activeSkills,
+          activeSkills: stepImplSkills,
           repairContext,
           effort,
+          memoryContext: stepMemoryContext || undefined,
+          symbolEdgeContext: stepEdgeContext || undefined,
           stepContext: {
             activeStep: step,
             completedSteps,
@@ -367,27 +464,44 @@ async function driveExecutionLoop(input: {
         continue;
       }
 
-      lastReview = await reviewStep(providers.reviewer, {
-        objective: plan.objective,
-        decisions: plan.decisions,
-        step,
-        implementation: lastImplementation,
-        gitDiff: stepDiff.diff,
-        verifySummary: lastVerification,
-        activeSkills,
-      });
+      const reviewEdgeContext = await collectStepSymbolEdgeContext(
+        runState.worktreePath,
+        {
+          targetPaths: focusPaths,
+          runner: input.garfRunner,
+        },
+      ).catch(() => "");
+
+      lastReview = enforceReviewDoDGate(
+        await reviewStep(providers.reviewer, {
+          objective: plan.objective,
+          decisions: plan.decisions,
+          step,
+          implementation: lastImplementation,
+          gitDiff: stepDiff.diff,
+          verifySummary: lastVerification,
+          activeSkills: stepReviewSkills,
+          memoryContext: stepMemoryContext || undefined,
+          symbolEdgeContext: reviewEdgeContext || undefined,
+        }),
+        step.acceptanceCriteria,
+      );
 
       if (lastReview.decision === "approve") {
-        const shortDesc = step.description
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 60);
-        const commitRes = await commitWorktreeChanges(
-          runState.worktreePath,
-          `orchestrator(${runState.runId}/${step.id}): ${shortDesc}`,
-        );
+        let commitHash: string | undefined;
+        if (useWorktree) {
+          const shortDesc = step.description
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 60);
+          const commitRes = await commitWorktreeChanges(
+            runState.worktreePath,
+            `orchestrator(${runState.runId}/${step.id}): ${shortDesc}`,
+          );
+          commitHash = commitRes.commitHash;
+        }
         stepRecord.status = "completed";
-        stepRecord.commitHash = commitRes.commitHash;
+        stepRecord.commitHash = commitHash;
         stepRecord.reviewSummary = lastReview.summary;
         stepRecord.lastError = undefined;
         stepRecord.blockerQuestion = undefined;
@@ -444,12 +558,28 @@ async function driveExecutionLoop(input: {
     }
   }
 
+  const branchReviewSkillNames =
+    plan.reviewSkills && plan.reviewSkills.length > 0
+      ? plan.reviewSkills
+      : plan.selectedSkills;
+  const [branchReviewSkills, fixupImplSkills] = await Promise.all([
+    loadSelectedSkills(branchReviewSkillNames, skillIndex, {
+      role: "reviewer",
+      maxTotalChars: maxSkillChars,
+    }),
+    loadSelectedSkills(plan.selectedSkills, skillIndex, {
+      role: "implementer",
+      maxTotalChars: maxSkillChars,
+    }),
+  ]);
+
   return runFinalBranchReview({
     config,
     plan,
     runState,
     providers,
-    activeSkills,
+    branchReviewSkills,
+    fixupImplSkills,
     verifyEnv,
     lastImplementation,
     lastVerification,
@@ -461,12 +591,21 @@ async function runFinalBranchReview(input: {
   plan: PlanArtifact;
   runState: RunState;
   providers: StepExecutorProviders;
-  activeSkills: LoadedSkill[];
+  branchReviewSkills: LoadedSkill[];
+  fixupImplSkills: LoadedSkill[];
   verifyEnv: NodeJS.ProcessEnv;
   lastImplementation?: ImplementationResult;
   lastVerification?: VerificationSummary;
 }): Promise<StepExecutionResult> {
-  const { config, plan, runState, providers, activeSkills, verifyEnv } = input;
+  const {
+    config,
+    plan,
+    runState,
+    providers,
+    branchReviewSkills,
+    fixupImplSkills,
+    verifyEnv,
+  } = input;
   const finalVerifyCommands =
     plan.validationCommands.length > 0
       ? plan.validationCommands
@@ -494,22 +633,46 @@ async function runFinalBranchReview(input: {
     };
   }
 
+  const allPlanPaths = plan.steps.flatMap((s) => [
+    ...(s.ownedPaths ?? []),
+    ...s.expectedFiles,
+    ...(s.contextFiles ?? []),
+  ]);
+  const branchMemoryResult = await queryMemoryForPaths(config.repositoryPath, {
+    topics: [plan.objective],
+    paths: allPlanPaths,
+  }).catch(() => undefined);
+  const branchMemoryContext = branchMemoryResult
+    ? formatMemoryForPrompt(branchMemoryResult)
+    : "";
+
   const initialBranchDiff = await getBranchDiff(
     runState.worktreePath,
     runState.baseCommit,
   );
-  const initialFinalReview = await reviewBranch(providers.reviewer, {
-    objective: plan.objective,
-    decisions: plan.decisions,
-    completedSteps,
-    branchDiff: initialBranchDiff.diff,
-    verifySummary: lastVerification,
-    activeSkills,
-  });
+  const initialFinalReview = enforceReviewDoDGate(
+    await reviewBranch(providers.reviewer, {
+      objective: plan.objective,
+      decisions: plan.decisions,
+      completedSteps,
+      branchDiff: initialBranchDiff.diff,
+      verifySummary: lastVerification,
+      activeSkills: branchReviewSkills,
+      memoryContext: branchMemoryContext || undefined,
+    }),
+  );
 
   if (initialFinalReview.decision === "approve") {
+    const savedCandidates = await persistCandidateLessons(
+      config.repositoryPath,
+      runState.worktreePath,
+      initialFinalReview.candidateLessons ?? [],
+    );
     runState.status = "completed";
     runState.finalReview = initialFinalReview;
+    if (savedCandidates.length > 0) {
+      runState.learnedCandidates = savedCandidates;
+    }
     await saveRunState(config.repositoryPath, runState);
     return {
       runState,
@@ -530,9 +693,20 @@ async function runFinalBranchReview(input: {
   let lastReview: CodeReview = initialFinalReview;
 
   for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
-    const repoContext = await collectRepositoryContext(
+    const planFocusPaths = plan.steps.flatMap((s) => [
+      ...(s.ownedPaths ?? []),
+      ...s.expectedFiles,
+      ...(s.contextFiles ?? []),
+    ]);
+    const findingFiles = lastReview.findings
+      .map((f) => f.file)
+      .filter((file): file is string => Boolean(file));
+    const repoContext = await collectScopedRepositoryContext(
       runState.worktreePath,
-      config.maxContextCharacters,
+      {
+        maxCharacters: config.maxContextCharacters,
+        focusPaths: [...planFocusPaths, ...findingFiles],
+      },
     );
     const effort =
       config.roles.implementer.retryEffort ?? config.roles.implementer.effort;
@@ -543,7 +717,7 @@ async function runFinalBranchReview(input: {
       plan,
       repoContext,
       {
-        activeSkills,
+        activeSkills: fixupImplSkills,
         repairContext: {
           ...repairContext,
           requireRootCauseReassessment: attempt >= 3,
@@ -588,22 +762,35 @@ async function runFinalBranchReview(input: {
       continue;
     }
 
-    lastReview = await reviewBranch(providers.reviewer, {
-      objective: plan.objective,
-      decisions: plan.decisions,
-      completedSteps,
-      branchDiff: combinedDiff.diff,
-      verifySummary: lastVerification,
-      activeSkills,
-    });
+    lastReview = enforceReviewDoDGate(
+      await reviewBranch(providers.reviewer, {
+        objective: plan.objective,
+        decisions: plan.decisions,
+        completedSteps,
+        branchDiff: combinedDiff.diff,
+        verifySummary: lastVerification,
+        activeSkills: branchReviewSkills,
+        memoryContext: branchMemoryContext || undefined,
+      }),
+    );
 
     if (lastReview.decision === "approve") {
-      await commitWorktreeChanges(
+      if (runState.worktreeEnabled ?? true) {
+        await commitWorktreeChanges(
+          runState.worktreePath,
+          `orchestrator(${runState.runId}/final-fixup): address final review findings`,
+        );
+      }
+      const savedCandidates = await persistCandidateLessons(
+        config.repositoryPath,
         runState.worktreePath,
-        `orchestrator(${runState.runId}/final-fixup): address final review findings`,
+        lastReview.candidateLessons ?? [],
       );
       runState.status = "completed";
       runState.finalReview = lastReview;
+      if (savedCandidates.length > 0) {
+        runState.learnedCandidates = savedCandidates;
+      }
       await saveRunState(config.repositoryPath, runState);
       return {
         runState,
@@ -647,4 +834,43 @@ function collectCompletedSteps(
       commitHash: record.commitHash,
       reviewSummary: record.reviewSummary,
     }));
+}
+
+async function persistCandidateLessons(
+  projectRoot: string,
+  worktreePath: string,
+  suggestions: CandidateLessonSuggestion[],
+): Promise<Array<{ domain: string; id: string }>> {
+  const saved: Array<{ domain: string; id: string }> = [];
+  for (const suggestion of suggestions) {
+    const domain = toKebabSlug(suggestion.domain);
+    const id = toKebabSlug(suggestion.id);
+    if (!domain || !id) {
+      continue;
+    }
+
+    try {
+      await learnMemory(projectRoot, {
+        domain,
+        id,
+        summary: suggestion.summary,
+        sourceFiles: suggestion.sourceFiles,
+        sourceRoot: worktreePath,
+        keywords: suggestion.keywords,
+        status: "candidate",
+      });
+      saved.push({ domain, id });
+    } catch {
+      // Best-effort: never overwrite verified lessons or fail a completed run.
+    }
+  }
+  return saved;
+}
+
+function toKebabSlug(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
 }

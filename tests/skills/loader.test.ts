@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   filterSkillsForRole,
@@ -173,4 +174,72 @@ test("role filtering, maxTotalChars budget, and selectSkillsForPlanning route sk
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("bundled templates/skills parse cleanly with valid role filters", async () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const nonexistentGlobal = path.join(os.tmpdir(), `orch-no-global-${Date.now()}`);
+
+  const allBundled = await loadSkillIndex(repoRoot, nonexistentGlobal, {
+    includeConductorSkills: true,
+    skillDirs: ["templates/skills"],
+  });
+
+  assert.deepEqual(
+    allBundled.map((s) => s.name),
+    [
+      "code-review",
+      "codebase-design",
+      "conductor",
+      "diagnosing-bugs",
+      "domain-modeling",
+      "grilling",
+      "tdd",
+      "typescript-strict",
+      "writing-for-agents",
+    ],
+  );
+
+  for (const skill of allBundled) {
+    assert.ok(skill.description.length > 0, `Expected description for ${skill.name}`);
+    assert.ok(
+      !skill.description.includes('\\"'),
+      `Unexpected escaped quotes in description for ${skill.name}`,
+    );
+    assert.ok(
+      !skill.description.startsWith('"') && !skill.description.endsWith('"'),
+      `Unexpected surrounding quotes in description for ${skill.name}`,
+    );
+    if (skill.name !== "conductor" && skill.name !== "typescript-strict") {
+      assert.ok(
+        skill.roles && skill.roles.length > 0,
+        `Expected explicit roles frontmatter for ${skill.name}`,
+      );
+    }
+  }
+
+  const implementerSkills = filterSkillsForRole(allBundled, "implementer").map(
+    (s) => s.name,
+  );
+  assert.ok(!implementerSkills.includes("conductor"));
+  assert.ok(!implementerSkills.includes("code-review"));
+  assert.ok(!implementerSkills.includes("grilling"));
+  assert.ok(implementerSkills.includes("tdd"));
+  assert.ok(implementerSkills.includes("diagnosing-bugs"));
+
+  const reviewerSkills = filterSkillsForRole(allBundled, "reviewer").map(
+    (s) => s.name,
+  );
+  assert.ok(!reviewerSkills.includes("conductor"));
+  assert.ok(reviewerSkills.includes("code-review"));
+  assert.ok(reviewerSkills.includes("tdd"));
+  assert.ok(!reviewerSkills.includes("grilling"));
+
+  const plannerSkills = filterSkillsForRole(allBundled, "planner").map(
+    (s) => s.name,
+  );
+  assert.ok(!plannerSkills.includes("conductor"));
+  assert.ok(plannerSkills.includes("grilling"));
+  assert.ok(plannerSkills.includes("domain-modeling"));
+  assert.ok(!plannerSkills.includes("code-review"));
 });

@@ -62,7 +62,7 @@ code-orchestrator --version
 
 ## First-Time Machine Setup
 
-Seed `~/.code-orchestrator/` (`config.json`, default workflows, and bundled skills including `conductor` and `typescript-strict`):
+Seed `~/.code-orchestrator/` (`config.json`, default workflows, and bundled skills: `conductor`, `typescript-strict`, `tdd`, `diagnosing-bugs`, `codebase-design`, `code-review`, `domain-modeling`, `grilling`, and `writing-for-agents`):
 
 ```bash
 code-orchestrator setup

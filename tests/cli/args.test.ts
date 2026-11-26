@@ -8,6 +8,9 @@ test("parseCliArgs handles setup, init, sync, help, and status commands", () => 
   assert.deepEqual(parseCliArgs(["--help"]), { command: "help", exitCode: 0 });
   assert.deepEqual(parseCliArgs(["-h"]), { command: "help", exitCode: 0 });
   assert.deepEqual(parseCliArgs(["help"]), { command: "help", exitCode: 0 });
+  assert.deepEqual(parseCliArgs(["--version"]), { command: "version" });
+  assert.deepEqual(parseCliArgs(["-v"]), { command: "version" });
+  assert.deepEqual(parseCliArgs(["version"]), { command: "version" });
   assert.deepEqual(parseCliArgs(["setup"]), { command: "setup" });
   assert.deepEqual(parseCliArgs(["init"]), { command: "init" });
   assert.deepEqual(parseCliArgs(["sync"]), { command: "sync" });

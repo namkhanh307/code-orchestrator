@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { parseCliArgs } from "./cli/args.js";
 import { initProject } from "./cli/init.js";
 import { ensureGlobalHome } from "./cli/setup.js";
@@ -50,6 +54,7 @@ Usage:
   code-orchestrator context --symbol <name>          Retrieve bounded symbol/edge packet via Garf
   code-orchestrator context --path <f> --start <n> --end <n>  Retrieve bounded source line range
   code-orchestrator skills list [--role <role>]      List available skills across global & repo dirs
+  code-orchestrator --version                        Show installed package version
 `.trim();
 
 async function main(): Promise<void> {
@@ -60,6 +65,20 @@ async function main(): Promise<void> {
     if (parsed.exitCode !== 0) {
       process.exitCode = parsed.exitCode;
     }
+    return;
+  }
+
+  if (parsed.command === "version") {
+    const pkgPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "package.json",
+    );
+    const pkg = JSON.parse(await fs.readFile(pkgPath, "utf8")) as {
+      name?: string;
+      version?: string;
+    };
+    console.log(`${pkg.name ?? "coding-orchestrator"} v${pkg.version ?? "0.0.0"}`);
     return;
   }
 

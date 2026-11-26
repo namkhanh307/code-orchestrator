@@ -1,6 +1,5 @@
 # Dependencies
 node_modules/
-package-lock.json
 yarn.lock
 
 # Environment
@@ -8,10 +7,11 @@ yarn.lock
 .env.local
 .env.*.local
 
-# Build output
+# Build & Pack output
 dist/
 build/
 *.tsbuildinfo
+*.tgz
 
 # IDE
 .vscode/
@@ -36,3 +36,4 @@ coverage/
 .worktrees/
 .code-orchestrator/memory.json
 .code-orchestrator/runs/
+.code-orchestrator/garf-index.json

@@ -2,6 +2,7 @@ import type { SkillRole } from "../skills/loader.js";
 
 export type ParsedCliCommand =
   | { command: "help"; exitCode: 0 | 1 }
+  | { command: "version" }
   | { command: "setup" }
   | { command: "init" }
   | { command: "sync" }
@@ -77,6 +78,10 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   const head = argv[0];
   if (head === "--help" || head === "-h" || head === "help") {
     return { command: "help", exitCode: 0 };
+  }
+
+  if (head === "--version" || head === "-v" || head === "version") {
+    return { command: "version" };
   }
 
   if (head === "setup") {

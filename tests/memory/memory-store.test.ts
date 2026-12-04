@@ -362,3 +362,196 @@ test("queryMemoryForPaths aggregates step paths/topics and learnMemory supports 
     await fs.rm(worktreeRoot, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("queryMemory and queryMemoryForPaths exclude historical lessons by default, skip empty domains, and support includeHistorical", async () => {
+  const repoDir = await initGitRepo();
+
+  try {
+    await learnMemory(repoDir, {
+      domain: "hist-only",
+      id: "old-rule",
+      summary: "Historical-only lesson.",
+      sourceFiles: ["src/area.ts"],
+      keywords: ["legacy"],
+      status: "historical",
+    });
+    await learnMemory(repoDir, {
+      domain: "active-domain",
+      id: "active-rule",
+      summary: "Active verified lesson.",
+      sourceFiles: ["src/other.ts"],
+      keywords: ["legacy"],
+      status: "verified",
+      evidence: "Verified against src/other.ts.",
+    });
+    await learnMemory(repoDir, {
+      domain: "active-domain",
+      id: "archived-rule",
+      summary: "Archived lesson in active domain.",
+      sourceFiles: ["src/other.ts"],
+      keywords: ["legacy"],
+      status: "historical",
+    });
+    await learnMemory(repoDir, {
+      domain: "backup-domain",
+      id: "backup-rule",
+      summary: "Backup active lesson.",
+      sourceFiles: ["src/other.ts"],
+      keywords: ["legacy"],
+      status: "candidate",
+    });
+
+    const defaultQuery = await queryMemory(repoDir, {
+      topic: "legacy",
+      maxDomains: 2,
+    });
+    assert.deepEqual(
+      defaultQuery.domains.map((d) => d.id),
+      ["active-domain", "backup-domain"],
+    );
+    assert.equal(defaultQuery.omittedDomains, 0);
+    assert.deepEqual(
+      defaultQuery.domains[0]?.lessons.map((l) => l.lesson.id),
+      ["active-rule"],
+    );
+    assert.equal(defaultQuery.domains[0]?.omittedLessons, 0);
+
+    const optInQuery = await queryMemory(repoDir, {
+      topic: "legacy",
+      maxDomains: 2,
+      includeHistorical: true,
+    });
+    assert.equal(optInQuery.domains.length, 2);
+    assert.equal(optInQuery.omittedDomains, 1);
+    const activeOptIn = optInQuery.domains.find(
+      (d) => d.id === "active-domain",
+    );
+    assert.ok(activeOptIn);
+    assert.deepEqual(
+      activeOptIn.lessons.map((l) => l.lesson.id),
+      ["active-rule", "archived-rule"],
+    );
+
+    const defaultPaths = await queryMemoryForPaths(repoDir, {
+      topics: ["legacy"],
+      paths: ["src/area.ts", "src/other.ts"],
+      maxDomains: 2,
+    });
+    assert.deepEqual(
+      defaultPaths.domains.map((d) => d.id),
+      ["active-domain", "backup-domain"],
+    );
+    assert.equal(defaultPaths.omittedDomains, 0);
+
+    const optInPaths = await queryMemoryForPaths(repoDir, {
+      topics: ["legacy"],
+      paths: ["src/area.ts", "src/other.ts"],
+      maxDomains: 2,
+      includeHistorical: true,
+    });
+    assert.equal(optInPaths.domains.length, 2);
+    assert.equal(optInPaths.omittedDomains, 1);
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("queryMemory checks freshness before slicing and ranks UNCHANGED ahead of alphabetically earlier STALE", async () => {
+  const repoDir = await initGitRepo();
+
+  try {
+    await learnMemory(repoDir, {
+      domain: "ranking-domain",
+      id: "a-stale-lesson",
+      summary: "Stale lesson from modified file.",
+      sourceFiles: ["src/area.ts"],
+      keywords: ["ranking"],
+      status: "verified",
+      evidence: "Verified before edit.",
+    });
+    await learnMemory(repoDir, {
+      domain: "ranking-domain",
+      id: "z-unchanged-lesson",
+      summary: "Fresh lesson from unchanged file.",
+      sourceFiles: ["src/other.ts"],
+      keywords: ["ranking"],
+      status: "verified",
+      evidence: "Verified against src/other.ts.",
+    });
+
+    await fs.writeFile(
+      path.join(repoDir, "src", "area.ts"),
+      "export const areaId = 42;\n",
+      "utf8",
+    );
+
+    const res = await queryMemory(repoDir, {
+      topic: "ranking",
+      maxLessonsPerDomain: 1,
+    });
+    assert.equal(res.domains.length, 1);
+    assert.equal(res.domains[0]?.lessons.length, 1);
+    assert.equal(res.domains[0]?.lessons[0]?.lesson.id, "z-unchanged-lesson");
+    assert.equal(res.domains[0]?.lessons[0]?.freshness.status, "UNCHANGED");
+    assert.equal(res.domains[0]?.omittedLessons, 1);
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("formatMemoryForPrompt enforces maxChars caps (500 and 50) without dangling Domain headers", async () => {
+  const repoDir = await initGitRepo();
+
+  try {
+    await learnMemory(repoDir, {
+      domain: "first-domain",
+      id: "first-lesson",
+      summary: "A".repeat(140),
+      sourceFiles: ["src/area.ts"],
+      keywords: ["cap"],
+    });
+    await learnMemory(repoDir, {
+      domain: "second-domain",
+      id: "second-lesson",
+      summary: "B".repeat(140),
+      sourceFiles: ["src/other.ts"],
+      keywords: ["cap"],
+    });
+
+    const result = await queryMemory(repoDir, {
+      topic: "cap",
+      maxDomains: 2,
+    });
+
+    const capped500 = formatMemoryForPrompt(result, 500);
+    assert.ok(capped500.length > 0);
+    assert.ok(capped500.length <= 500);
+    const domainBlocks = capped500.split(/(?=^Domain: )/m).filter((b) => b.startsWith("Domain: "));
+    assert.ok(domainBlocks.length >= 1);
+    for (const block of domainBlocks) {
+      assert.match(block, /^- \[/m);
+    }
+
+    const capped50 = formatMemoryForPrompt(result, 50);
+    assert.ok(capped50.length <= 50);
+    assert.equal(capped50, "");
+    assert.equal(formatMemoryForPrompt(result, 0), "");
+
+    const emptyLessonsResult = {
+      topic: "cap",
+      domains: [
+        {
+          id: "empty-domain",
+          references: [],
+          lessons: [],
+          omittedLessons: 0,
+          score: 5,
+        },
+      ],
+      omittedDomains: 0,
+    };
+    assert.equal(formatMemoryForPrompt(emptyLessonsResult), "");
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

@@ -121,7 +121,7 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(result, null, 2));
         return;
       }
-      const formatted = formatMemoryForPrompt(result);
+      const formatted = formatMemoryForPrompt(result, Number.POSITIVE_INFINITY);
       console.log(formatted || "NO MATCH");
       return;
     }

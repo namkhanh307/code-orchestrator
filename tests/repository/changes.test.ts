@@ -5,12 +5,18 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  PatchApplicationError,
   ScopeViolationError,
   applyChanges,
+  applyPatchHunks,
   isSensitivePath,
   resolveSafePath,
 } from "../../src/repository/changes.js";
-import type { ImplementationResult } from "../../src/schemas/implementation.js";
+import {
+  FileChangeSchema,
+  ImplementationResultSchema,
+  type ImplementationResult,
+} from "../../src/schemas/implementation.js";
 
 test("resolveSafePath resolves valid relative paths, nested paths, and non-.git dotfiles", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-changes-safe-"));
@@ -278,5 +284,255 @@ test("applyChanges rejects directory junctions and enforces ownedPaths atomicall
     await assert.rejects(() => fs.access(path.join(repoRoot, "src", "forbidden.ts")));
   } finally {
     await fs.rm(tempBase, { recursive: true, force: true });
+  }
+});
+
+test("FileChangeSchema and ImplementationResultSchema validate patch hunks and reject empty hunks or search", () => {
+  const valid = ImplementationResultSchema.parse({
+    summary: "Patch a file",
+    changes: [
+      {
+        operation: "patch",
+        path: "src/example.ts",
+        hunks: [{ search: "oldValue", replace: "newValue" }],
+      },
+    ],
+    validationCommands: [],
+    concerns: [],
+  });
+  assert.equal(valid.changes[0]?.operation, "patch");
+
+  assert.throws(() =>
+    FileChangeSchema.parse({
+      operation: "patch",
+      path: "src/example.ts",
+      hunks: [],
+    }),
+  );
+
+  assert.throws(() =>
+    FileChangeSchema.parse({
+      operation: "patch",
+      path: "src/example.ts",
+      hunks: [{ search: "", replace: "x" }],
+    }),
+  );
+});
+
+test("applyChanges applies single and multi-hunk sequential patches and preserves CRLF", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-changes-patch-"));
+
+  try {
+    const lfPath = path.join(tempRoot, "lf.ts");
+    await fs.writeFile(
+      lfPath,
+      "export const a = 1;\nexport const b = 2;\n",
+      "utf8",
+    );
+
+    await applyChanges(tempRoot, {
+      summary: "Single and sequential multi-hunk patch",
+      changes: [
+        {
+          operation: "patch",
+          path: "lf.ts",
+          hunks: [
+            { search: "const a = 1;", replace: "const a = 10;" },
+            { search: "const a = 10;\nexport const b = 2;", replace: "const a = 10;\nexport const b = 20;" },
+          ],
+        },
+      ],
+      validationCommands: [],
+      concerns: [],
+    });
+
+    assert.equal(
+      await fs.readFile(lfPath, "utf8"),
+      "export const a = 10;\nexport const b = 20;\n",
+    );
+
+    const crlfPath = path.join(tempRoot, "crlf.ts");
+    await fs.writeFile(
+      crlfPath,
+      "line1\r\nline2\r\nline3\r\n",
+      "utf8",
+    );
+
+    await applyChanges(tempRoot, {
+      summary: "Preserve CRLF line endings",
+      changes: [
+        {
+          operation: "patch",
+          path: "crlf.ts",
+          hunks: [
+            { search: "line1\nline2", replace: "line1\nupdatedLine2" },
+          ],
+        },
+      ],
+      validationCommands: [],
+      concerns: [],
+    });
+
+    assert.equal(
+      await fs.readFile(crlfPath, "utf8"),
+      "line1\r\nupdatedLine2\r\nline3\r\n",
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("applyChanges composes same-file batches sequentially (patch+patch, create+patch, delete+patch)", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-changes-batch-"));
+
+  try {
+    const existingPath = path.join(tempRoot, "existing.ts");
+    await fs.writeFile(existingPath, "const x = 1;\n", "utf8");
+
+    await applyChanges(tempRoot, {
+      summary: "Compose patch+patch and create+patch",
+      changes: [
+        {
+          operation: "patch",
+          path: "existing.ts",
+          hunks: [{ search: "const x = 1;", replace: "const x = 2;" }],
+        },
+        {
+          operation: "patch",
+          path: "existing.ts",
+          hunks: [{ search: "const x = 2;", replace: "const x = 3;" }],
+        },
+        {
+          operation: "create",
+          path: "created.ts",
+          content: "export const v = 0;\n",
+        },
+        {
+          operation: "patch",
+          path: "created.ts",
+          hunks: [{ search: "v = 0", replace: "v = 42" }],
+        },
+      ],
+      validationCommands: [],
+      concerns: [],
+    });
+
+    assert.equal(await fs.readFile(existingPath, "utf8"), "const x = 3;\n");
+    assert.equal(
+      await fs.readFile(path.join(tempRoot, "created.ts"), "utf8"),
+      "export const v = 42;\n",
+    );
+
+    await assert.rejects(
+      () =>
+        applyChanges(tempRoot, {
+          summary: "Delete then patch same file",
+          changes: [
+            {
+              operation: "delete",
+              path: "existing.ts",
+            },
+            {
+              operation: "patch",
+              path: "existing.ts",
+              hunks: [{ search: "const x = 3;", replace: "const x = 4;" }],
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        }),
+      PatchApplicationError,
+    );
+    // Original file must remain intact on disk because delete+patch failed atomically
+    assert.equal(await fs.readFile(existingPath, "utf8"), "const x = 3;\n");
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("applyChanges throws PatchApplicationError on missing, ambiguous, or non-existent target without modifying disk", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-changes-patch-err-"));
+
+  try {
+    const targetPath = path.join(tempRoot, "target.ts");
+    const initial = "repeat\nrepeat\nunique\n";
+    await fs.writeFile(targetPath, initial, "utf8");
+
+    // Ambiguous search block after an earlier valid create in the same batch
+    await assert.rejects(
+      () =>
+        applyChanges(tempRoot, {
+          summary: "Ambiguous hunk",
+          changes: [
+            {
+              operation: "create",
+              path: "should-not-exist.ts",
+              content: "nope",
+            },
+            {
+              operation: "patch",
+              path: "target.ts",
+              hunks: [{ search: "repeat", replace: "once" }],
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        }),
+      PatchApplicationError,
+    );
+    await assert.rejects(() =>
+      fs.access(path.join(tempRoot, "should-not-exist.ts")),
+    );
+    assert.equal(await fs.readFile(targetPath, "utf8"), initial);
+
+    // Missing search block after an earlier valid update in the same batch
+    await assert.rejects(
+      () =>
+        applyChanges(tempRoot, {
+          summary: "Missing hunk",
+          changes: [
+            {
+              operation: "update",
+              path: "target.ts",
+              content: "modified",
+            },
+            {
+              operation: "patch",
+              path: "target.ts",
+              hunks: [{ search: "nonexistent", replace: "x" }],
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        }),
+      PatchApplicationError,
+    );
+    assert.equal(await fs.readFile(targetPath, "utf8"), initial);
+
+    // Patching a non-existent file
+    await assert.rejects(
+      () =>
+        applyChanges(tempRoot, {
+          summary: "Missing file",
+          changes: [
+            {
+              operation: "patch",
+              path: "does-not-exist.ts",
+              hunks: [{ search: "a", replace: "b" }],
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        }),
+      PatchApplicationError,
+    );
+
+    // Direct applyPatchHunks check
+    assert.throws(
+      () => applyPatchHunks("a\na\n", [{ search: "a", replace: "b" }], "f.ts"),
+      PatchApplicationError,
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });

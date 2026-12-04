@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { ImplementationResult } from "../schemas/implementation.js";
+import type {
+  ImplementationResult,
+  PatchHunk,
+} from "../schemas/implementation.js";
 
 const SAFE_ENV_BASENAMES = new Set([
   ".env.example",
@@ -18,6 +21,13 @@ export class ScopeViolationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ScopeViolationError";
+  }
+}
+
+export class PatchApplicationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PatchApplicationError";
   }
 }
 
@@ -77,14 +87,60 @@ export interface ApplyChangesOptions {
   ownedPaths?: string[];
 }
 
+export function applyPatchHunks(
+  content: string,
+  hunks: readonly PatchHunk[],
+  filePath: string,
+): string {
+  if (hunks.length === 0) {
+    return content;
+  }
+
+  const hasCrlf = content.includes("\r\n");
+  let normalized = content.replace(/\r\n/g, "\n");
+
+  for (let index = 0; index < hunks.length; index++) {
+    const hunk = hunks[index]!;
+    const search = hunk.search.replace(/\r\n/g, "\n");
+    if (search.length === 0) {
+      throw new PatchApplicationError(
+        `Patch hunk #${index + 1} in "${filePath}" has an empty search string.`,
+      );
+    }
+
+    const firstMatch = normalized.indexOf(search);
+    if (firstMatch === -1) {
+      throw new PatchApplicationError(
+        `Patch hunk #${index + 1} search block not found in "${filePath}".`,
+      );
+    }
+
+    const secondMatch = normalized.indexOf(search, firstMatch + 1);
+    if (secondMatch !== -1) {
+      throw new PatchApplicationError(
+        `Patch hunk #${index + 1} search block is ambiguous (matched multiple locations) in "${filePath}".`,
+      );
+    }
+
+    const replace = hunk.replace.replace(/\r\n/g, "\n");
+    normalized =
+      normalized.slice(0, firstMatch) +
+      replace +
+      normalized.slice(firstMatch + search.length);
+  }
+
+  return hasCrlf ? normalized.replace(/\n/g, "\r\n") : normalized;
+}
+
 export async function applyChanges(
   repositoryRoot: string,
   implementation: ImplementationResult,
   options: ApplyChangesOptions = {},
 ): Promise<void> {
   const ownedPaths = options.ownedPaths;
+  const stagedContent = new Map<string, string | null>();
   const validated: Array<{
-    operation: "create" | "update" | "delete";
+    operation: "create" | "update" | "patch" | "delete";
     absolutePath: string;
     content?: string;
   }> = [];
@@ -97,10 +153,61 @@ export async function applyChanges(
       assertPathWithinOwnedPaths(change.path, ownedPaths);
     }
 
+    if (change.operation === "delete") {
+      stagedContent.set(absolutePath, null);
+      validated.push({
+        operation: "delete",
+        absolutePath,
+      });
+      continue;
+    }
+
+    if (change.operation === "patch") {
+      let baseContent: string;
+      if (stagedContent.has(absolutePath)) {
+        const staged = stagedContent.get(absolutePath);
+        if (staged === null || staged === undefined) {
+          throw new PatchApplicationError(
+            `Cannot patch "${change.path}": file was deleted earlier in the batch.`,
+          );
+        }
+        baseContent = staged;
+      } else {
+        try {
+          baseContent = await fs.readFile(absolutePath, "utf8");
+        } catch (error) {
+          const code =
+            error && typeof error === "object" && "code" in error
+              ? String(error.code)
+              : "";
+          if (code === "ENOENT") {
+            throw new PatchApplicationError(
+              `Cannot patch "${change.path}": target file does not exist.`,
+            );
+          }
+          throw error;
+        }
+      }
+
+      const patchedContent = applyPatchHunks(
+        baseContent,
+        change.hunks,
+        change.path,
+      );
+      stagedContent.set(absolutePath, patchedContent);
+      validated.push({
+        operation: "patch",
+        absolutePath,
+        content: patchedContent,
+      });
+      continue;
+    }
+
+    stagedContent.set(absolutePath, change.content);
     validated.push({
       operation: change.operation,
       absolutePath,
-      content: change.operation === "delete" ? undefined : change.content,
+      content: change.content,
     });
   }
 

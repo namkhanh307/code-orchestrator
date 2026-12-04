@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+export const PatchHunkSchema = z.object({
+  search: z.string().min(1),
+  replace: z.string(),
+});
+
+export type PatchHunk = z.infer<typeof PatchHunkSchema>;
+
 export const FileChangeSchema = z.discriminatedUnion("operation", [
   z.object({
     operation: z.literal("create"),
@@ -14,10 +21,18 @@ export const FileChangeSchema = z.discriminatedUnion("operation", [
   }),
 
   z.object({
+    operation: z.literal("patch"),
+    path: z.string().min(1),
+    hunks: z.array(PatchHunkSchema).min(1),
+  }),
+
+  z.object({
     operation: z.literal("delete"),
     path: z.string().min(1),
   }),
 ]);
+
+export type FileChange = z.infer<typeof FileChangeSchema>;
 
 export const ImplementationBlockerSchema = z.object({
   reason: z.string().min(1),

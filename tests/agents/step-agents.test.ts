@@ -7,7 +7,12 @@ import {
   createPlan,
 } from "../../src/agents/planner.js";
 import { createImplementation } from "../../src/agents/implementer.js";
-import { reviewBranch, reviewStep } from "../../src/agents/reviewer.js";
+import {
+  formatCompactImplementationReport,
+  reviewBranch,
+  reviewImplementation,
+  reviewStep,
+} from "../../src/agents/reviewer.js";
 import type {
   ModelProvider,
   ProviderResult,
@@ -15,6 +20,7 @@ import type {
 } from "../../src/providers/provider.js";
 import type { RepositoryContext } from "../../src/repository/context.js";
 import type { VerificationSummary } from "../../src/repository/verify.js";
+import type { ImplementationResult } from "../../src/schemas/implementation.js";
 import type { PlanDecision, PlanStep, TaskPlan } from "../../src/schemas/plan.js";
 
 const mockRepository: RepositoryContext = {
@@ -41,12 +47,14 @@ const mockVerifySummary: VerificationSummary = {
 function createMockProvider(
   prompts: string[],
   responder: (schemaName: string) => unknown,
+  systemPrompts?: string[],
 ): ModelProvider {
   return {
     async generateStructured<TSchema extends z.ZodType>(
       request: StructuredGenerationRequest<TSchema>,
     ): Promise<ProviderResult<z.infer<TSchema>>> {
       prompts.push(request.userPrompt);
+      systemPrompts?.push(request.systemPrompt);
       const rawOutput = responder(request.schemaName);
       return {
         provider: "agy",
@@ -219,4 +227,221 @@ test("createImplementation supports step-scoped context, reviewStep, and reviewB
   });
   assert.equal(branchReview.decision, "approve");
   assert.match(prompts[2] ?? "", /FULL BRANCH DIFF/);
+});
+
+test("createImplementation keeps systemPrompt identical across attempt 1 and retry, compacts plan under stepContext, and orders feedback after repository context", async () => {
+  const userPrompts: string[] = [];
+  const systemPrompts: string[] = [];
+  const provider = createMockProvider(
+    userPrompts,
+    () => ({
+      summary: "Updated src/index.ts",
+      changes: [
+        {
+          operation: "patch",
+          path: "src/index.ts",
+          hunks: [{ search: "export const a = 1;", replace: "export const a = 2;" }],
+        },
+      ],
+      validationCommands: ["npm test"],
+      concerns: [],
+    }),
+    systemPrompts,
+  );
+
+  const step1: PlanStep = {
+    id: "step-1",
+    description: "Non-active step one",
+    expectedFiles: ["src/non-active-only.ts"],
+    acceptanceCriteria: ["NON_ACTIVE_CRITERION_SENTINEL"],
+    dependencies: [],
+  };
+  const step2: PlanStep = {
+    id: "step-2",
+    description: "Active step two",
+    expectedFiles: ["src/index.ts"],
+    ownedPaths: ["src/index.ts"],
+    acceptanceCriteria: ["Exports a = 2"],
+    dependencies: ["step-1"],
+  };
+  const plan: TaskPlan = {
+    objective: "Update export",
+    assumptions: ["ESM enabled"],
+    risks: ["Minimal"],
+    selectedSkills: [],
+    steps: [step1, step2],
+    validationCommands: ["npm test"],
+  };
+
+  await createImplementation(provider, "Update export", plan, mockRepository, {
+    stepContext: {
+      activeStep: step2,
+      completedSteps: [{ stepId: "step-1", commitHash: "111aaa" }],
+      decisions: [],
+      humanNotes: [],
+    },
+  });
+
+  await createImplementation(provider, "Update export", plan, mockRepository, {
+    stepContext: {
+      activeStep: step2,
+      completedSteps: [{ stepId: "step-1", commitHash: "111aaa" }],
+      decisions: [],
+      humanNotes: [],
+    },
+    repairContext: {
+      attempt: 3,
+      gitDiff: "diff --git a/src/index.ts b/src/index.ts",
+      applyError: "Hunk not found in src/index.ts",
+      scopeError: "Path outside ownedPaths",
+      requireRootCauseReassessment: true,
+    },
+  });
+
+  assert.equal(systemPrompts.length, 2);
+  assert.equal(systemPrompts[0], systemPrompts[1]);
+  assert.match(systemPrompts[0] ?? "", /patch/i);
+  assert.match(systemPrompts[0] ?? "", /REPAIR SPECIALIST MODE/);
+
+  const attempt1Prompt = userPrompts[0] ?? "";
+  assert.match(attempt1Prompt, /"stepOutline"/);
+  assert.doesNotMatch(attempt1Prompt, /NON_ACTIVE_CRITERION_SENTINEL/);
+  assert.doesNotMatch(attempt1Prompt, /src\/non-active-only\.ts/);
+
+  const retryPrompt = userPrompts[1] ?? "";
+  const repoIdx = retryPrompt.indexOf("REPOSITORY CONTEXT:");
+  const feedbackIdx = retryPrompt.indexOf("PREVIOUS ATTEMPT FEEDBACK");
+  assert.ok(repoIdx >= 0, "expected REPOSITORY CONTEXT in retry prompt");
+  assert.ok(feedbackIdx > repoIdx, "expected PREVIOUS ATTEMPT FEEDBACK after REPOSITORY CONTEXT");
+  assert.match(retryPrompt, /CHANGE APPLICATION ERROR:\nHunk not found in src\/index\.ts/);
+  assert.match(retryPrompt, /SCOPE VIOLATION ERROR:\nPath outside ownedPaths/);
+});
+
+test("createImplementation renders DECLARED OWNED PATHS in finalFixupMode when allowedOwnedPaths is non-empty", async () => {
+  const userPrompts: string[] = [];
+  const provider = createMockProvider(userPrompts, () => ({
+    summary: "Fixup",
+    changes: [],
+    validationCommands: ["npm test"],
+    concerns: [],
+  }));
+
+  const plan: TaskPlan = {
+    objective: "Fixup",
+    assumptions: [],
+    risks: [],
+    selectedSkills: [],
+    steps: [
+      {
+        id: "step-1",
+        description: "Step one",
+        expectedFiles: ["src/index.ts"],
+        acceptanceCriteria: ["Passes"],
+        dependencies: [],
+      },
+    ],
+    validationCommands: ["npm test"],
+  };
+
+  await createImplementation(provider, "Fixup", plan, mockRepository, {
+    finalFixupMode: true,
+    allowedOwnedPaths: ["src/index.ts", "tests/index.test.ts"],
+  });
+
+  await createImplementation(provider, "Fixup", plan, mockRepository, {
+    finalFixupMode: true,
+  });
+
+  assert.match(userPrompts[0] ?? "", /DECLARED OWNED PATHS[\s\S]*- src\/index\.ts/);
+  assert.match(userPrompts[1] ?? "", /across the repository/);
+});
+
+test("reviewStep and reviewImplementation emit compact IMPLEMENTER REPORT without raw file bodies or patch hunks", async () => {
+  const prompts: string[] = [];
+  const provider = createMockProvider(prompts, () => ({
+    decision: "approve",
+    summary: "Looks good",
+    findings: [],
+    requirementCoverage: [
+      {
+        requirement: "Works",
+        satisfied: true,
+        explanation: "Verified",
+      },
+    ],
+  }));
+
+  const implementation: ImplementationResult = {
+    summary: "Created and patched files",
+    changes: [
+      {
+        operation: "create",
+        path: "src/new.ts",
+        content: "RAW_CREATE_BODY_SENTINEL",
+      },
+      {
+        operation: "update",
+        path: "src/existing.ts",
+        content: "RAW_UPDATE_BODY_SENTINEL",
+      },
+      {
+        operation: "patch",
+        path: "src/patched.ts",
+        hunks: [
+          { search: "RAW_PATCH_SEARCH_1", replace: "RAW_PATCH_REPLACE_1" },
+          { search: "RAW_PATCH_SEARCH_2", replace: "RAW_PATCH_REPLACE_2" },
+        ],
+      },
+    ],
+    validationCommands: ["npm test"],
+    concerns: [],
+  };
+
+  const compactReport = formatCompactImplementationReport(implementation);
+  assert.doesNotMatch(compactReport, /RAW_CREATE_BODY_SENTINEL/);
+  assert.doesNotMatch(compactReport, /RAW_UPDATE_BODY_SENTINEL/);
+  assert.doesNotMatch(compactReport, /RAW_PATCH_SEARCH_1/);
+  assert.match(compactReport, /"hunkCount": 2/);
+
+  const step: PlanStep = {
+    id: "step-1",
+    description: "Step one",
+    expectedFiles: ["src/new.ts"],
+    acceptanceCriteria: ["Works"],
+    dependencies: [],
+  };
+  const plan: TaskPlan = {
+    objective: "Test compact review",
+    assumptions: [],
+    risks: [],
+    selectedSkills: [],
+    steps: [step],
+    validationCommands: ["npm test"],
+  };
+
+  await reviewStep(provider, {
+    objective: "Test compact review",
+    decisions: [],
+    step,
+    implementation,
+    gitDiff: "diff --git a/src/patched.ts b/src/patched.ts\n+DIFF_SENTINEL",
+    verifySummary: mockVerifySummary,
+  });
+
+  await reviewImplementation(
+    provider,
+    "Test compact review",
+    plan,
+    implementation,
+    "diff --git a/src/patched.ts b/src/patched.ts\n+DIFF_SENTINEL",
+    mockVerifySummary,
+  );
+
+  for (const prompt of prompts) {
+    assert.doesNotMatch(prompt, /RAW_CREATE_BODY_SENTINEL/);
+    assert.doesNotMatch(prompt, /RAW_UPDATE_BODY_SENTINEL/);
+    assert.doesNotMatch(prompt, /RAW_PATCH_SEARCH_1/);
+    assert.match(prompt, /"hunkCount": 2/);
+    assert.match(prompt, /DIFF_SENTINEL/);
+  }
 });

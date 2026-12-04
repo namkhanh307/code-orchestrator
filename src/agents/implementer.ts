@@ -16,6 +16,7 @@ export interface RepairContext {
   verifySummary?: VerificationSummary;
   previousReview?: CodeReview;
   scopeError?: string;
+  applyError?: string;
   requireRootCauseReassessment?: boolean;
 }
 
@@ -38,9 +39,34 @@ export interface ImplementOptions {
   effort?: ReasoningEffort;
   stepContext?: StepImplementContext;
   finalFixupMode?: boolean;
+  allowedOwnedPaths?: string[];
   memoryContext?: string;
   symbolEdgeContext?: string;
 }
+
+const IMPLEMENTER_SYSTEM_PROMPT = `
+You are the implementation agent in a coding workflow.
+
+Produce the smallest correct change that satisfies the approved plan.
+
+Rules:
+- Follow existing repository conventions and any ACTIVE SKILLS provided.
+- When an ACTIVE STEP is provided, produce the smallest change scoped STRICTLY to the ACTIVE STEP and within its declared ownedPaths (if present).
+- Only modify files required by the task.
+- Prefer "patch" operations with minimal exact search/replace hunks when editing existing files; use "update" only when rewriting most of a file or when a patch cannot match uniquely.
+- For "create" and "update" operations, return the COMPLETE final file content.
+- Never modify .git files or sensitive files (.env, secrets, credentials, keys).
+- Never include generated dependency folders.
+- Do not claim tests passed because you cannot execute commands.
+- If PREVIOUS ATTEMPT FEEDBACK is provided, fix every reported verification error and review finding.
+- REPAIR SPECIALIST MODE: When repairing a failed attempt, diagnose the root cause directly from the verification errors, review findings, change application errors, or scope errors rather than guessing.
+- Never weaken acceptance criteria, delete/skip failing tests, or bypass validation checks to force a green build.
+- Strictly stay within declared ownedPaths; if a fix requires modifying files outside ownedPaths, leave changes empty and return blocker: { reason, question } requesting scope expansion.
+- When ROOT-CAUSE REASSESSMENT REQUIRED is indicated in PREVIOUS ATTEMPT FEEDBACK, you MUST populate \`rootCauseReassessment\` explaining why earlier attempts failed and how this change addresses the root cause.
+- On retry attempts (when PREVIOUS ATTEMPT FEEDBACK is provided), REPOSITORY CONTEXT reflects the current worktree state; return complete content for files you create or update, and emit explicit "delete" operations for any unwanted files from previous attempts.
+- If a blocking ambiguity makes safe implementation impossible without a human decision, leave changes empty and return blocker: { reason, question }. Do not invent blockers for clear tasks.
+- Put any uncertainty in concerns.
+`.trim();
 
 export async function createImplementation(
   provider: ModelProvider,
@@ -53,69 +79,76 @@ export async function createImplementation(
   const repairSection = options.repairContext
     ? formatRepairContext(options.repairContext)
     : "";
-  const scopeSection = options.stepContext
-    ? formatStepContext(options.stepContext)
-    : options.finalFixupMode
-      ? "MODE: FINAL BRANCH REVIEW FIXUP — fix every finding from the final branch review across the repository.\n\n"
-      : "";
+  const scopeSection = formatScopeSection(options);
+  const planText = options.stepContext
+    ? formatCompactPlanOverview(plan)
+    : JSON.stringify(plan, null, 2);
   const memorySection = options.memoryContext
     ? `\nSTEP MEMORY (NAVIGATION ONLY — NOT AUTHORITY):\n${options.memoryContext}\n`
     : "";
   const symbolEdgeSection = options.symbolEdgeContext
     ? `\nSYMBOL & RELATIONSHIP EDGES (PARTIAL LIVE SNAPSHOTS):\n${options.symbolEdgeContext}\n`
     : "";
-  const stepScopeRule = options.stepContext
-    ? "\n- When an ACTIVE STEP is provided, produce the smallest change scoped STRICTLY to the ACTIVE STEP and within its declared ownedPaths (if present)."
-    : "";
-  const repairSpecialistRules = options.repairContext
-    ? `\n- REPAIR SPECIALIST MODE: Diagnose the root cause directly from the verification errors, review findings, or scope errors rather than guessing.
-- Never weaken acceptance criteria, delete/skip failing tests, or bypass validation checks to force a green build.
-- Strictly stay within declared ownedPaths; if a fix requires modifying files outside ownedPaths, leave changes empty and return blocker: { reason, question } requesting scope expansion.${
-        options.repairContext.requireRootCauseReassessment
-          ? "\n- MANDATORY ROOT-CAUSE REASSESSMENT: Because prior repair attempts failed, you MUST populate `rootCauseReassessment` explaining why earlier attempts failed and how this change addresses the root cause."
-          : ""
-      }`
-    : "";
+  const repairBlock = repairSection ? `\n\n${repairSection.trimEnd()}` : "";
 
   const result = await provider.generateStructured({
     schemaName: "implementation_result",
     schema: ImplementationResultSchema,
     effort: options.effort,
-
-    systemPrompt: `
-You are the implementation agent in a coding workflow.
-
-Produce the smallest correct change that satisfies the approved plan.
-
-Rules:
-- Follow existing repository conventions and any ACTIVE SKILLS provided.${stepScopeRule}
-- Only modify files required by the task.
-- For create and update operations, return the COMPLETE final file content.
-- Never modify .git files or sensitive files (.env, secrets, credentials, keys).
-- Never include generated dependency folders.
-- Do not claim tests passed because you cannot execute commands.
-- If PREVIOUS ATTEMPT FEEDBACK is provided, fix every reported verification error and review finding.${repairSpecialistRules}
-- On retry attempts (when PREVIOUS ATTEMPT FEEDBACK is provided), REPOSITORY CONTEXT reflects the current worktree state; return complete content for files you create or update, and emit explicit "delete" operations for any unwanted files from previous attempts.
-- If a blocking ambiguity makes safe implementation impossible without a human decision, leave changes empty and return blocker: { reason, question }. Do not invent blockers for clear tasks.
-- Put any uncertainty in concerns.
-`.trim(),
-
+    systemPrompt: IMPLEMENTER_SYSTEM_PROMPT,
     userPrompt: `
 ORIGINAL TASK:
 ${task}
 
 ${scopeSection}APPROVED PLAN:
-${JSON.stringify(plan, null, 2)}
+${planText}
 
 ACTIVE SKILLS:
 ${formatActiveSkills(activeSkills)}
 ${memorySection}${symbolEdgeSection}
-${repairSection}REPOSITORY CONTEXT:
-${repository.content}
+REPOSITORY CONTEXT:
+${repository.content}${repairBlock}
 `.trim(),
   });
 
   return result.output;
+}
+
+function formatScopeSection(options: ImplementOptions): string {
+  if (options.stepContext) {
+    return formatStepContext(options.stepContext);
+  }
+  if (!options.finalFixupMode) {
+    return "";
+  }
+  if (options.allowedOwnedPaths && options.allowedOwnedPaths.length > 0) {
+    return [
+      "MODE: FINAL BRANCH REVIEW FIXUP — fix every finding from the final branch review within the declared owned paths.",
+      "",
+      "DECLARED OWNED PATHS (changes outside these paths will be rejected):",
+      ...options.allowedOwnedPaths.map((p) => `- ${p}`),
+      "",
+      "",
+    ].join("\n");
+  }
+  return "MODE: FINAL BRANCH REVIEW FIXUP — fix every finding from the final branch review across the repository.\n\n";
+}
+
+function formatCompactPlanOverview(plan: TaskPlan): string {
+  return JSON.stringify(
+    {
+      objective: plan.objective,
+      assumptions: plan.assumptions,
+      risks: plan.risks,
+      stepOutline: plan.steps.map((step) => ({
+        id: step.id,
+        description: step.description,
+        dependencies: step.dependencies,
+      })),
+    },
+    null,
+    2,
+  );
 }
 
 function formatStepContext(stepCtx: StepImplementContext): string {
@@ -183,6 +216,10 @@ function formatRepairContext(repair: RepairContext): string {
 
   if (repair.scopeError) {
     parts.push("", "SCOPE VIOLATION ERROR:", repair.scopeError);
+  }
+
+  if (repair.applyError) {
+    parts.push("", "CHANGE APPLICATION ERROR:", repair.applyError);
   }
 
   parts.push("", "CURRENT GIT DIFF:", repair.gitDiff || "(empty diff)");

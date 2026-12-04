@@ -27,6 +27,41 @@ Rules:
 - Keep findings concrete and reference files where possible.
 `.trim();
 
+export function formatCompactImplementationReport(
+  implementation: ImplementationResult,
+): string {
+  const compactChanges = implementation.changes.map((change) => {
+    if (change.operation === "patch") {
+      return {
+        operation: change.operation,
+        path: change.path,
+        hunkCount: change.hunks.length,
+      };
+    }
+    return {
+      operation: change.operation,
+      path: change.path,
+    };
+  });
+
+  return JSON.stringify(
+    {
+      summary: implementation.summary,
+      changes: compactChanges,
+      validationCommands: implementation.validationCommands,
+      concerns: implementation.concerns,
+      ...(implementation.rootCauseReassessment !== undefined
+        ? { rootCauseReassessment: implementation.rootCauseReassessment }
+        : {}),
+      ...(implementation.blocker !== undefined
+        ? { blocker: implementation.blocker }
+        : {}),
+    },
+    null,
+    2,
+  );
+}
+
 export function enforceReviewDoDGate(
   review: CodeReview,
   expectedCriteria: string[] = [],
@@ -105,7 +140,7 @@ DETERMINISTIC VERIFICATION RESULTS:
 ${JSON.stringify(verifySummary, null, 2)}
 
 IMPLEMENTER REPORT:
-${JSON.stringify(implementation, null, 2)}
+${formatCompactImplementationReport(implementation)}
 
 GIT DIFF:
 ${gitDiff || "(no diff)"}
@@ -158,7 +193,7 @@ DETERMINISTIC VERIFICATION RESULTS:
 ${JSON.stringify(input.verifySummary, null, 2)}
 
 IMPLEMENTER REPORT:
-${JSON.stringify(input.implementation, null, 2)}
+${formatCompactImplementationReport(input.implementation)}
 
 STEP GIT DIFF:
 ${input.gitDiff || "(no diff)"}

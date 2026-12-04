@@ -274,6 +274,8 @@ test("createImplementation keeps systemPrompt identical across attempt 1 and ret
   };
 
   await createImplementation(provider, "Update export", plan, mockRepository, {
+    memoryContext: "Remember index.ts exports a.",
+    symbolEdgeContext: "Symbol a has 1 caller.",
     stepContext: {
       activeStep: step2,
       completedSteps: [{ stepId: "step-1", commitHash: "111aaa" }],
@@ -283,6 +285,8 @@ test("createImplementation keeps systemPrompt identical across attempt 1 and ret
   });
 
   await createImplementation(provider, "Update export", plan, mockRepository, {
+    memoryContext: "Remember index.ts exports a.",
+    symbolEdgeContext: "Symbol a has 1 caller.",
     stepContext: {
       activeStep: step2,
       completedSteps: [{ stepId: "step-1", commitHash: "111aaa" }],
@@ -307,6 +311,21 @@ test("createImplementation keeps systemPrompt identical across attempt 1 and ret
   assert.match(attempt1Prompt, /"stepOutline"/);
   assert.doesNotMatch(attempt1Prompt, /NON_ACTIVE_CRITERION_SENTINEL/);
   assert.doesNotMatch(attempt1Prompt, /src\/non-active-only\.ts/);
+
+  const originalIdx = attempt1Prompt.indexOf("ORIGINAL TASK:");
+  const planIdx = attempt1Prompt.indexOf("APPROVED PLAN:");
+  const skillsIdx = attempt1Prompt.indexOf("ACTIVE SKILLS:");
+  const memoryIdx = attempt1Prompt.indexOf("STEP MEMORY");
+  const edgesIdx = attempt1Prompt.indexOf("SYMBOL & RELATIONSHIP EDGES");
+  const activeStepIdx = attempt1Prompt.indexOf("ACTIVE STEP");
+  const attempt1RepoIdx = attempt1Prompt.indexOf("REPOSITORY CONTEXT:");
+  assert.ok(originalIdx >= 0, "expected ORIGINAL TASK");
+  assert.ok(planIdx > originalIdx, "expected APPROVED PLAN after ORIGINAL TASK");
+  assert.ok(skillsIdx > planIdx, "expected ACTIVE SKILLS after APPROVED PLAN");
+  assert.ok(memoryIdx > skillsIdx, "expected STEP MEMORY after ACTIVE SKILLS");
+  assert.ok(edgesIdx > memoryIdx, "expected SYMBOL & RELATIONSHIP EDGES after STEP MEMORY");
+  assert.ok(activeStepIdx > edgesIdx, "expected APPROVED PLAN and prefix sections before ACTIVE STEP");
+  assert.ok(attempt1RepoIdx > activeStepIdx, "expected REPOSITORY CONTEXT after ACTIVE STEP");
 
   const retryPrompt = userPrompts[1] ?? "";
   const repoIdx = retryPrompt.indexOf("REPOSITORY CONTEXT:");

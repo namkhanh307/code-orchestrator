@@ -100,13 +100,13 @@ export async function createImplementation(
 ORIGINAL TASK:
 ${task}
 
-${scopeSection}APPROVED PLAN:
+APPROVED PLAN:
 ${planText}
 
 ACTIVE SKILLS:
 ${formatActiveSkills(activeSkills)}
 ${memorySection}${symbolEdgeSection}
-REPOSITORY CONTEXT:
+${scopeSection}REPOSITORY CONTEXT:
 ${repository.content}${repairBlock}
 `.trim(),
   });

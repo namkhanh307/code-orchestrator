@@ -146,8 +146,9 @@ test("executePlanRun commits each step sequentially and completes after final br
         implCalls.push(userPrompt);
         const activeSection =
           userPrompt
-            .split("COMPLETED PRIOR STEPS")[0]
-            ?.split("APPROVED PLAN:")[0] ?? "";
+            .split("ACTIVE STEP")[1]
+            ?.split("COMPLETED PRIOR STEPS")[0]
+            ?.split("REPOSITORY CONTEXT:")[0] ?? "";
         if (/"id":\s*"step-1"/.test(activeSection)) {
           return {
             summary: "Created a.ts",
@@ -387,8 +388,9 @@ test("executePlanRun pauses on requiresApproval, failure preserves prior commit,
 
         const activeSection =
           userPrompt
-            .split("COMPLETED PRIOR STEPS")[0]
-            ?.split("APPROVED PLAN:")[0] ?? "";
+            .split("ACTIVE STEP")[1]
+            ?.split("COMPLETED PRIOR STEPS")[0]
+            ?.split("REPOSITORY CONTEXT:")[0] ?? "";
         if (/"id":\s*"step-1"/.test(activeSection)) {
           return {
             summary: "Created s1.ts",
@@ -693,8 +695,9 @@ test("executePlanRun enforces ownedPaths, triggers root-cause reassessment on at
         implPrompts.push(userPrompt);
         const activeSection =
           userPrompt
-            .split("COMPLETED PRIOR STEPS")[0]
-            ?.split("APPROVED PLAN:")[0] ?? "";
+            .split("ACTIVE STEP")[1]
+            ?.split("COMPLETED PRIOR STEPS")[0]
+            ?.split("REPOSITORY CONTEXT:")[0] ?? "";
         if (/"id":\s*"step-2"/.test(activeSection)) {
           return {
             summary: "Created second.ts",
@@ -1238,8 +1241,9 @@ test("executePlanRun routes per-step and per-role skills and excludes garf-index
         implPrompts.push(userPrompt);
         const activeSection =
           userPrompt
-            .split("COMPLETED PRIOR STEPS")[0]
-            ?.split("APPROVED PLAN:")[0] ?? "";
+            .split("ACTIVE STEP")[1]
+            ?.split("COMPLETED PRIOR STEPS")[0]
+            ?.split("REPOSITORY CONTEXT:")[0] ?? "";
         if (/"id":\s*"step-1"/.test(activeSection)) {
           return {
             summary: "Created be.ts",
@@ -1389,8 +1393,9 @@ test("executePlanRun with worktree.enabled=false edits current branch directly w
       const implementer = mockProvider((_schemaName, userPrompt) => {
         const activeSection =
           userPrompt
-            .split("COMPLETED PRIOR STEPS")[0]
-            ?.split("APPROVED PLAN:")[0] ?? "";
+            .split("ACTIVE STEP")[1]
+            ?.split("COMPLETED PRIOR STEPS")[0]
+            ?.split("REPOSITORY CONTEXT:")[0] ?? "";
         if (/"id":\s*"step-1"/.test(activeSection)) {
           return {
             summary: "Created direct.ts",
@@ -1484,6 +1489,268 @@ test("executePlanRun with worktree.enabled=false edits current branch directly w
         await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoDir })
       ).stdout.trim();
       assert.equal(headAfter, headBefore);
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("executePlanRun retries patch mismatch with CHANGE APPLICATION ERROR", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      await fs.writeFile(
+        path.join(repoDir, "target.ts"),
+        "export const value = 1;\n",
+        "utf8",
+      );
+      await execFileAsync("git", ["add", "target.ts"], { cwd: repoDir });
+      await execFileAsync("git", ["commit", "-m", "add target.ts"], {
+        cwd: repoDir,
+      });
+
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Patch target.ts",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Update value in target.ts",
+              expectedFiles: ["target.ts"],
+              ownedPaths: ["target.ts"],
+              acceptanceCriteria: ["target.ts exports value = 2"],
+              dependencies: [],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Patch target.ts",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        if (implPrompts.length === 1) {
+          return {
+            summary: "Patch with non-matching search",
+            changes: [
+              {
+                operation: "patch",
+                path: "target.ts",
+                hunks: [
+                  {
+                    search: "NON_EXISTENT_SEARCH_LINE",
+                    replace: "export const value = 2;",
+                  },
+                ],
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+        return {
+          summary: "Patch target.ts cleanly",
+          changes: [
+            {
+              operation: "patch",
+              path: "target.ts",
+              hunks: [
+                {
+                  search: "export const value = 1;",
+                  replace: "export const value = 2;",
+                },
+              ],
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      const reviewer = mockProvider(() => ({
+        decision: "approve",
+        summary: "Looks good",
+        findings: [],
+        requirementCoverage: [
+          { requirement: "target.ts exports value = 2", satisfied: true, explanation: "ok" },
+        ],
+      }));
+
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-patch-retry",
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+      assert.equal(implPrompts.length, 2);
+      assert.match(implPrompts[1] ?? "", /CHANGE APPLICATION ERROR/);
+      assert.doesNotMatch(implPrompts[1] ?? "", /SCOPE VIOLATION ERROR/);
+      assert.equal(
+        await fs.readFile(
+          path.join(res.runState.worktreePath, "target.ts"),
+          "utf8",
+        ),
+        "export const value = 2;\n",
+      );
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("runFinalBranchReview enforces unionOwnedPaths and recovers from out-of-scope fixups via SCOPE VIOLATION ERROR", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Enforce union ownedPaths during final fixup",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Create a.ts",
+              expectedFiles: ["a.ts"],
+              ownedPaths: ["a.ts"],
+              acceptanceCriteria: ["a.ts exists"],
+              dependencies: [],
+            },
+            {
+              id: "step-2",
+              description: "Create b.ts",
+              expectedFiles: ["b.ts"],
+              ownedPaths: ["b.ts"],
+              acceptanceCriteria: ["b.ts exists"],
+              dependencies: ["step-1"],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Final fixup scope",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const fixupPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        if (userPrompt.includes("FINAL BRANCH REVIEW FIXUP")) {
+          fixupPrompts.push(userPrompt);
+          if (fixupPrompts.length === 1) {
+            return {
+              summary: "Attempted out-of-scope fixup",
+              changes: [
+                {
+                  operation: "create",
+                  path: "unowned.ts",
+                  content: "export const bad = true;\n",
+                },
+              ],
+              validationCommands: [],
+              concerns: [],
+            };
+          }
+          return {
+            summary: "Fixed b.ts within unionOwnedPaths",
+            changes: [
+              {
+                operation: "update",
+                path: "b.ts",
+                content: "export const b = 'fixed';\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+
+        const activeSection =
+          userPrompt
+            .split("ACTIVE STEP")[1]
+            ?.split("COMPLETED PRIOR STEPS")[0]
+            ?.split("REPOSITORY CONTEXT:")[0] ?? "";
+        if (/"id":\s*"step-1"/.test(activeSection)) {
+          return {
+            summary: "Created a.ts",
+            changes: [
+              { operation: "create", path: "a.ts", content: "export const a = 1;\n" },
+            ],
+            validationCommands: [],
+            concerns: [],
+          };
+        }
+        return {
+          summary: "Created b.ts",
+          changes: [
+            { operation: "create", path: "b.ts", content: "export const b = 2;\n" },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      let finalReviewCount = 0;
+      const reviewer = mockProvider((_schemaName, userPrompt) => {
+        if (userPrompt.includes("FULL BRANCH DIFF")) {
+          finalReviewCount += 1;
+          if (finalReviewCount === 1) {
+            return {
+              decision: "request_changes",
+              summary: "Update b.ts",
+              findings: [
+                { severity: "medium", file: "b.ts", message: "Fix b value" },
+              ],
+              requirementCoverage: [],
+            };
+          }
+        }
+        return {
+          decision: "approve",
+          summary: "Approved",
+          findings: [],
+          requirementCoverage: [
+            { requirement: "ok", satisfied: true, explanation: "ok" },
+          ],
+        };
+      });
+
+      const res = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-final-fixup-scope",
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.runState.status, "completed");
+      assert.equal(fixupPrompts.length, 2);
+      assert.match(
+        fixupPrompts[0] ?? "",
+        /DECLARED OWNED PATHS[\s\S]*- a\.ts[\s\S]*- b\.ts/,
+      );
+      assert.match(fixupPrompts[1] ?? "", /SCOPE VIOLATION ERROR/);
+      await assert.rejects(() =>
+        fs.access(path.join(res.runState.worktreePath, "unowned.ts")),
+      );
+      assert.equal(
+        await fs.readFile(
+          path.join(res.runState.worktreePath, "b.ts"),
+          "utf8",
+        ),
+        "export const b = 'fixed';\n",
+      );
     });
   } finally {
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });

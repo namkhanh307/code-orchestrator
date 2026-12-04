@@ -13,7 +13,7 @@ import {
 } from "../memory/store.js";
 import { RECURSION_DEPTH_ENV } from "../providers/cli-runner.js";
 import type { ModelProvider } from "../providers/provider.js";
-import { applyChanges } from "../repository/changes.js";
+import { applyChanges, ScopeViolationError } from "../repository/changes.js";
 import { collectScopedRepositoryContext } from "../repository/context.js";
 import {
   collectStepSymbolEdgeContext,
@@ -427,10 +427,11 @@ async function driveExecutionLoop(input: {
         }
         await saveRunState(config.repositoryPath, runState);
         const currentDiff = await getWorktreeDiff(runState.worktreePath);
+        const isScopeError = error instanceof ScopeViolationError;
         repairContext = {
           attempt: attempt + 1,
           gitDiff: currentDiff.diff,
-          scopeError: message,
+          ...(isScopeError ? { scopeError: message } : { applyError: message }),
           requireRootCauseReassessment:
             attempt + 1 >= 3 || stepRecord.reassessmentRequired === true,
         };
@@ -684,6 +685,13 @@ async function runFinalBranchReview(input: {
     };
   }
 
+  const allStepsHaveOwnedPaths =
+    plan.steps.length > 0 &&
+    plan.steps.every((s) => s.ownedPaths && s.ownedPaths.length > 0);
+  const unionOwnedPaths = allStepsHaveOwnedPaths
+    ? Array.from(new Set(plan.steps.flatMap((s) => s.ownedPaths ?? [])))
+    : undefined;
+
   let repairContext: RepairContext = {
     attempt: 1,
     gitDiff: initialBranchDiff.diff,
@@ -724,6 +732,7 @@ async function runFinalBranchReview(input: {
         },
         effort,
         finalFixupMode: true,
+        allowedOwnedPaths: unionOwnedPaths,
       },
     );
 
@@ -741,7 +750,27 @@ async function runFinalBranchReview(input: {
       };
     }
 
-    await applyChanges(runState.worktreePath, lastImplementation);
+    try {
+      await applyChanges(runState.worktreePath, lastImplementation, {
+        ownedPaths: unionOwnedPaths,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const isScopeError = error instanceof ScopeViolationError;
+      const currentDiff = await getBranchDiff(
+        runState.worktreePath,
+        runState.baseCommit,
+      );
+      repairContext = {
+        attempt: attempt + 1,
+        gitDiff: currentDiff.diff,
+        verifySummary: lastVerification,
+        previousReview: lastReview,
+        ...(isScopeError ? { scopeError: message } : { applyError: message }),
+        requireRootCauseReassessment: attempt + 1 >= 3,
+      };
+      continue;
+    }
     lastVerification = await runVerificationCommands(
       runState.worktreePath,
       finalVerifyCommands,

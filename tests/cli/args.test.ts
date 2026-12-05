@@ -109,37 +109,76 @@ test("parseCliArgs handles status --json and plan --headless flags", () => {
 
   assert.deepEqual(parseCliArgs(["plan", "--headless", "Build auth"]), {
     command: "plan",
+    action: "create",
     goal: "Build auth",
     specPath: undefined,
     headless: true,
+    approve: false,
   });
   assert.deepEqual(parseCliArgs(["plan", "--spec", "spec.md", "--headless"]), {
     command: "plan",
+    action: "create",
     goal: undefined,
     specPath: "spec.md",
     headless: true,
+    approve: false,
   });
+  assert.deepEqual(
+    parseCliArgs(["plan", "--headless", "--approve", "--spec", "spec.md"]),
+    {
+      command: "plan",
+      action: "create",
+      goal: undefined,
+      specPath: "spec.md",
+      headless: true,
+      approve: true,
+    },
+  );
   assert.deepEqual(parseCliArgs(["plan", "Build auth"]), {
     command: "plan",
+    action: "create",
     goal: "Build auth",
     specPath: undefined,
     headless: false,
+    approve: false,
+  });
+  assert.deepEqual(parseCliArgs(["plan", "approve", "plan.json"]), {
+    command: "plan",
+    action: "approve",
+    planPath: "plan.json",
+    json: false,
+  });
+  assert.deepEqual(parseCliArgs(["plan", "approve", "plan.json", "--json"]), {
+    command: "plan",
+    action: "approve",
+    planPath: "plan.json",
+    json: true,
+  });
+  assert.deepEqual(parseCliArgs(["plan", "reject", "plan.json", "--json"]), {
+    command: "plan",
+    action: "reject",
+    planPath: "plan.json",
+    json: true,
   });
 });
 
 test("parseCliArgs handles plan, run, bare fallback, and resume commands", () => {
   assert.deepEqual(parseCliArgs(["plan", "Build auth"]), {
     command: "plan",
+    action: "create",
     goal: "Build auth",
     specPath: undefined,
     headless: false,
+    approve: false,
   });
 
   assert.deepEqual(parseCliArgs(["plan", "--spec", "spec.md"]), {
     command: "plan",
+    action: "create",
     goal: undefined,
     specPath: "spec.md",
     headless: false,
+    approve: false,
   });
 
   assert.deepEqual(
@@ -198,6 +237,26 @@ test("parseCliArgs handles plan, run, bare fallback, and resume commands", () =>
 
 test("parseCliArgs rejects invalid combinations, missing arguments, and unknown flags", () => {
   assert.throws(() => parseCliArgs(["plan"]), /Provide a goal or --spec/);
+  assert.throws(
+    () => parseCliArgs(["plan", "--approve", "Build auth"]),
+    /Flag --approve requires --headless/,
+  );
+  assert.throws(
+    () => parseCliArgs(["plan", "approve"]),
+    /Provide a <planPath> for `plan approve`/,
+  );
+  assert.throws(
+    () => parseCliArgs(["plan", "reject"]),
+    /Provide a <planPath> for `plan reject`/,
+  );
+  assert.throws(
+    () => parseCliArgs(["plan", "approve", "a.json", "--unknown"]),
+    /Unknown flag for plan approve/,
+  );
+  assert.throws(
+    () => parseCliArgs(["plan", "reject", "a.json", "b.json"]),
+    /Unexpected extra argument for `plan reject`/,
+  );
   assert.throws(
     () => parseCliArgs(["run", "--plan", "p.json", "--spec", "s.md"]),
     /Cannot combine/,

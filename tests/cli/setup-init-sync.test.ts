@@ -78,7 +78,7 @@ test("ensureGlobalHome seeds ~/.code-orchestrator without overwriting existing f
     const configRaw = await fs.readFile(path.join(homeDir, "config.json"), "utf8");
     assert.match(configRaw, /"verifyCommands"/);
 
-    const skillPath = path.join(homeDir, "skills", "typescript-strict", "SKILL.md");
+    const skillPath = path.join(homeDir, "skills", "co-typescript-strict", "SKILL.md");
     await fs.writeFile(skillPath, "CUSTOM GLOBAL SKILL", "utf8");
 
     await ensureGlobalHome({ homeDir });
@@ -89,7 +89,7 @@ test("ensureGlobalHome seeds ~/.code-orchestrator without overwriting existing f
   }
 });
 
-test("ensureGlobalHome syncs plan-task and run-task into hostSkillDirs unless customized, overwriting only with force", async () => {
+test("ensureGlobalHome syncs co-plan-task and co-run-task into hostSkillDirs unless customized, overwriting only with force", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-host-sync-"));
   try {
     const homeDir = path.join(tempRoot, ".code-orchestrator");
@@ -98,17 +98,17 @@ test("ensureGlobalHome syncs plan-task and run-task into hostSkillDirs unless cu
     const first = await ensureGlobalHome({ homeDir, hostSkillDirs: [hostDir] });
     assert.deepEqual(first.syncedHostSkillDirs, [hostDir]);
 
-    const planTaskPath = path.join(hostDir, "plan-task", "SKILL.md");
-    const runTaskPath = path.join(hostDir, "run-task", "SKILL.md");
-    assert.match(await fs.readFile(planTaskPath, "utf8"), /name: plan-task/);
-    assert.match(await fs.readFile(runTaskPath, "utf8"), /name: run-task/);
+    const planTaskPath = path.join(hostDir, "co-plan-task", "SKILL.md");
+    const runTaskPath = path.join(hostDir, "co-run-task", "SKILL.md");
+    assert.match(await fs.readFile(planTaskPath, "utf8"), /name: co-plan-task/);
+    assert.match(await fs.readFile(runTaskPath, "utf8"), /name: co-run-task/);
 
     await fs.writeFile(planTaskPath, "CUSTOM HOST PLAN TASK", "utf8");
     await ensureGlobalHome({ homeDir, hostSkillDirs: [hostDir] });
     assert.equal(await fs.readFile(planTaskPath, "utf8"), "CUSTOM HOST PLAN TASK");
 
     await ensureGlobalHome({ homeDir, hostSkillDirs: [hostDir], force: true });
-    assert.match(await fs.readFile(planTaskPath, "utf8"), /name: plan-task/);
+    assert.match(await fs.readFile(planTaskPath, "utf8"), /name: co-plan-task/);
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
@@ -136,10 +136,10 @@ test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, .gitignore, 
     assert.equal(agentMdSecond.match(/## Session Entry Protocol/g)?.length, 1);
 
     const skillMd = await fs.readFile(
-      path.join(projectDir, ".skills", "typescript-strict", "SKILL.md"),
+      path.join(projectDir, ".skills", "co-typescript-strict", "SKILL.md"),
       "utf8",
     );
-    assert.match(skillMd, /name: typescript-strict/);
+    assert.match(skillMd, /name: co-typescript-strict/);
 
     const workflowRaw = await fs.readFile(
       path.join(projectDir, ".code-orchestrator", "workflow.json"),
@@ -164,7 +164,7 @@ test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, .gitignore, 
     );
     const manifest = JSON.parse(manifestRaw) as { schemaVersion: number; files: Record<string, string> };
     assert.equal(manifest.schemaVersion, 1);
-    assert.ok(manifest.files["typescript-strict/SKILL.md"]);
+    assert.ok(manifest.files["co-typescript-strict/SKILL.md"]);
 
     const rootGitignore = await fs.readFile(path.join(projectDir, ".gitignore"), "utf8");
     assert.match(rootGitignore, /node_modules\//);
@@ -200,20 +200,20 @@ test("syncProject updates unmodified skills, skips user-modified skills unless f
     await fs.writeFile(path.join(localOnlyDir, "SKILL.md"), "LOCAL ONLY", "utf8");
 
     // Customize one project skill locally
-    const projectCodeReviewPath = path.join(projectDir, ".skills", "code-review", "SKILL.md");
+    const projectCodeReviewPath = path.join(projectDir, ".skills", "co-code-review", "SKILL.md");
     await fs.writeFile(projectCodeReviewPath, "USER MODIFIED CODE REVIEW", "utf8");
 
     // Update global skills
-    const globalTsPath = path.join(homeDir, "skills", "typescript-strict", "SKILL.md");
+    const globalTsPath = path.join(homeDir, "skills", "co-typescript-strict", "SKILL.md");
     await fs.writeFile(
       globalTsPath,
-      "---\nname: typescript-strict\ndescription: Updated desc\n---\n\nUPDATED BODY\n",
+      "---\nname: co-typescript-strict\ndescription: Updated desc\n---\n\nUPDATED BODY\n",
       "utf8",
     );
-    const globalCodeReviewPath = path.join(homeDir, "skills", "code-review", "SKILL.md");
+    const globalCodeReviewPath = path.join(homeDir, "skills", "co-code-review", "SKILL.md");
     await fs.writeFile(
       globalCodeReviewPath,
-      "---\nname: code-review\ndescription: Updated review\n---\n\nUPSTREAM REVIEW\n",
+      "---\nname: co-code-review\ndescription: Updated review\n---\n\nUPSTREAM REVIEW\n",
       "utf8",
     );
 
@@ -222,12 +222,12 @@ test("syncProject updates unmodified skills, skips user-modified skills unless f
       hostSkillDirs: [hostDir],
     });
 
-    assert.ok(syncResult.skillsUpdated.includes("typescript-strict"));
-    assert.ok(syncResult.skillsSkipped.includes("code-review"));
+    assert.ok(syncResult.skillsUpdated.includes("co-typescript-strict"));
+    assert.ok(syncResult.skillsSkipped.includes("co-code-review"));
     assert.deepEqual(syncResult.syncedHostSkillDirs, [hostDir]);
 
     const syncedSkill = await fs.readFile(
-      path.join(projectDir, ".skills", "typescript-strict", "SKILL.md"),
+      path.join(projectDir, ".skills", "co-typescript-strict", "SKILL.md"),
       "utf8",
     );
     assert.match(syncedSkill, /UPDATED BODY/);
@@ -246,8 +246,8 @@ test("syncProject updates unmodified skills, skips user-modified skills unless f
       hostSkillDirs: [hostDir],
       force: true,
     });
-    assert.ok(forcedResult.skillsUpdated.includes("code-review"));
-    assert.match(await fs.readFile(projectCodeReviewPath, "utf8"), /name: code-review/);
+    assert.ok(forcedResult.skillsUpdated.includes("co-code-review"));
+    assert.match(await fs.readFile(projectCodeReviewPath, "utf8"), /name: co-code-review/);
     assert.equal(
       await fs.readFile(path.join(localOnlyDir, "SKILL.md"), "utf8"),
       "LOCAL ONLY",
@@ -295,8 +295,8 @@ test("ensureGlobalHome with isolated homeDir syncs only env-override host skill 
         const result = await ensureGlobalHome({ homeDir });
         assert.deepEqual(result.syncedHostSkillDirs, [path.resolve(customAgy)]);
         assert.match(
-          await fs.readFile(path.join(customAgy, "plan-task", "SKILL.md"), "utf8"),
-          /name: plan-task/,
+          await fs.readFile(path.join(customAgy, "co-plan-task", "SKILL.md"), "utf8"),
+          /name: co-plan-task/,
         );
       },
     );
@@ -331,12 +331,12 @@ test("syncProject without homeDir syncs env host skill dirs and respects syncGlo
           path.resolve(copilotDir),
         ]);
         assert.match(
-          await fs.readFile(path.join(agyDir, "plan-task", "SKILL.md"), "utf8"),
-          /name: plan-task/,
+          await fs.readFile(path.join(agyDir, "co-plan-task", "SKILL.md"), "utf8"),
+          /name: co-plan-task/,
         );
         assert.match(
-          await fs.readFile(path.join(copilotDir, "run-task", "SKILL.md"), "utf8"),
-          /name: run-task/,
+          await fs.readFile(path.join(copilotDir, "co-run-task", "SKILL.md"), "utf8"),
+          /name: co-run-task/,
         );
       },
     );
@@ -360,7 +360,7 @@ test("syncProject without homeDir syncs env host skill dirs and respects syncGlo
         const disabledResult = await syncProject(projectDir);
         assert.deepEqual(disabledResult.syncedHostSkillDirs, []);
         await assert.rejects(
-          fs.access(path.join(disabledAgy, "plan-task", "SKILL.md")),
+          fs.access(path.join(disabledAgy, "co-plan-task", "SKILL.md")),
         );
       },
     );
@@ -507,7 +507,7 @@ test("ensureGlobalHome reads syncGlobalHostSkills: false from <homeDir>/config.j
         const skipped = await ensureGlobalHome({ homeDir });
         assert.deepEqual(skipped.syncedHostSkillDirs, []);
         await assert.rejects(
-          fs.access(path.join(customAgy, "plan-task", "SKILL.md")),
+          fs.access(path.join(customAgy, "co-plan-task", "SKILL.md")),
         );
 
         const forcedGlobalHosts = await ensureGlobalHome({
@@ -519,12 +519,12 @@ test("ensureGlobalHome reads syncGlobalHostSkills: false from <homeDir>/config.j
           path.resolve(customCopilot),
         ]);
         assert.match(
-          await fs.readFile(path.join(customAgy, "plan-task", "SKILL.md"), "utf8"),
-          /name: plan-task/,
+          await fs.readFile(path.join(customAgy, "co-plan-task", "SKILL.md"), "utf8"),
+          /name: co-plan-task/,
         );
         assert.match(
-          await fs.readFile(path.join(customCopilot, "plan-task", "SKILL.md"), "utf8"),
-          /name: plan-task/,
+          await fs.readFile(path.join(customCopilot, "co-plan-task", "SKILL.md"), "utf8"),
+          /name: co-plan-task/,
         );
       },
     );
@@ -564,7 +564,7 @@ test("initProject detects Antigravity and Copilot and installs joint skills into
         ]);
 
         for (const hostDir of [agySkillsDir, copilotSkillsDir]) {
-          for (const skillName of ["investigate", "plan-task", "run-task"]) {
+          for (const skillName of ["co-investigate", "co-plan-task", "co-run-task"]) {
             const content = await fs.readFile(
               path.join(hostDir, skillName, "SKILL.md"),
               "utf8",
@@ -574,7 +574,7 @@ test("initProject detects Antigravity and Copilot and installs joint skills into
         }
 
         const customMarker = "CUSTOM_LOCAL_HOST_EDIT";
-        const targetSkill = path.join(agySkillsDir, "plan-task", "SKILL.md");
+        const targetSkill = path.join(agySkillsDir, "co-plan-task", "SKILL.md");
         await fs.writeFile(targetSkill, customMarker, "utf8");
 
         await initProject(projectDir);
@@ -583,7 +583,7 @@ test("initProject detects Antigravity and Copilot and installs joint skills into
         await initProject(projectDir, { force: true });
         assert.match(
           await fs.readFile(targetSkill, "utf8"),
-          /name: plan-task/,
+          /name: co-plan-task/,
         );
       },
     );

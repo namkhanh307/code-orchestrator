@@ -106,7 +106,7 @@ export type HeadlessPlanResult =
       questions: ClarificationQuestion[];
     }
   | {
-      action: "approved";
+      action: "draft" | "approved";
       needsClarification: false;
       rationale: string;
       questions: [];
@@ -312,6 +312,7 @@ export async function runHeadlessPlan(input: {
   sourceSpecPath?: string;
   decisions?: PlanDecision[];
   skipClarification?: boolean;
+  autoApprove?: boolean;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
   skillDirs?: string[];
@@ -374,6 +375,7 @@ export async function runHeadlessPlan(input: {
   );
 
   const orderedSteps = orderPlanSteps(taskPlan.steps);
+  const status = input.autoApprove ? "approved" : "draft";
   const artifact = createPlanArtifact({
     taskPlan: {
       ...taskPlan,
@@ -382,13 +384,13 @@ export async function runHeadlessPlan(input: {
     sourceTask: input.goal,
     sourceSpecPath: input.sourceSpecPath,
     decisions: input.decisions ?? [],
-    status: "approved",
+    status,
   });
 
   const planPath = await savePlanArtifact(input.projectRoot, artifact);
 
   return {
-    action: "approved",
+    action: status,
     needsClarification: false,
     rationale,
     questions: [],

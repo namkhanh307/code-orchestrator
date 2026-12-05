@@ -13,7 +13,34 @@ import {
   getGlobalSkillsDir,
 } from "./paths.js";
 
-export const HOST_SKILL_NAMES = ["investigate", "plan-task", "run-task"] as const;
+export const SKILL_PREFIX = "co-";
+
+export const HOST_SKILL_NAMES = [
+  "co-investigate",
+  "co-plan-task",
+  "co-run-task",
+] as const;
+
+export const LEGACY_HOST_SKILL_NAMES = [
+  "investigate",
+  "plan-task",
+  "run-task",
+] as const;
+
+export const LEGACY_BUNDLED_SKILL_NAMES = [
+  "code-review",
+  "codebase-design",
+  "conductor",
+  "diagnosing-bugs",
+  "domain-modeling",
+  "grilling",
+  "investigate",
+  "plan-task",
+  "run-task",
+  "tdd",
+  "typescript-strict",
+  "writing-for-agents",
+] as const;
 
 export interface SetupOptions {
   homeDir?: string;

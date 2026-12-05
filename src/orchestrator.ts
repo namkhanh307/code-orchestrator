@@ -181,6 +181,7 @@ export async function runPlanCommandHeadless(options: {
   goal?: string;
   specPath?: string;
   skipClarification?: boolean;
+  autoApprove?: boolean;
   plannerProvider?: ModelProvider;
   projectRoot?: string;
   homeDir?: string;
@@ -210,6 +211,7 @@ export async function runPlanCommandHeadless(options: {
       projectRoot: config.repositoryPath,
       specPath: options.specPath,
       skipClarification: options.skipClarification,
+      autoApprove: options.autoApprove,
       plannerProvider,
       maxContextCharacters: config.maxContextCharacters,
       skillDirs: config.skillDirs,
@@ -220,6 +222,7 @@ export async function runPlanCommandHeadless(options: {
     projectRoot: config.repositoryPath,
     goal: options.goal ?? "",
     skipClarification: options.skipClarification,
+    autoApprove: options.autoApprove,
     plannerProvider,
     maxContextCharacters: config.maxContextCharacters,
     skillDirs: config.skillDirs,
@@ -308,8 +311,11 @@ export async function runInvestigation(
   const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
 
   const diagnosticSkillNames: string[] = [];
-  if (skillIndex.some((skill) => skill.name === "diagnosing-bugs")) {
-    diagnosticSkillNames.push("diagnosing-bugs");
+  const diagnosticSkill =
+    skillIndex.find((skill) => skill.name === "co-diagnosing-bugs") ??
+    skillIndex.find((skill) => skill.name === "diagnosing-bugs");
+  if (diagnosticSkill) {
+    diagnosticSkillNames.push(diagnosticSkill.name);
   }
   for (const matched of selectSkillsForPlanning(
     options.question,

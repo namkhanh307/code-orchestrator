@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { defaultCliRunner } from "../providers/cli-runner.js";
 import { pathExists } from "./fs-helpers.js";
 import { getGlobalHomeDir, getGlobalHostSkillDirs } from "./paths.js";
-import { HOST_SKILL_NAMES } from "./setup.js";
+import { HOST_SKILL_NAMES, LEGACY_HOST_SKILL_NAMES } from "./setup.js";
 
 const DEFAULT_PACKAGE_NAME = "coding-orchestrator";
 
@@ -48,7 +48,8 @@ export interface UninstallResult {
 
 /**
  * Reverses `ensureGlobalHome` (`setup`) by removing `~/.code-orchestrator/`,
- * cleaning orchestrator host skills (`investigate`, `plan-task`, `run-task`)
+ * cleaning orchestrator host skills (`co-investigate`, `co-plan-task`, `co-run-task`
+ * plus any legacy unprefixed `investigate`, `plan-task`, `run-task`)
  * from Antigravity/Copilot skill directories, and uninstalling the global npm package.
  */
 export async function uninstallGlobal(
@@ -69,9 +70,12 @@ export async function uninstallGlobal(
 
   const hostSkillDirs = resolveUninstallHostSkillDirs(options);
   const removedHostSkills: RemovedHostSkill[] = [];
+  const candidateHostSkills = [
+    ...new Set<string>([...HOST_SKILL_NAMES, ...LEGACY_HOST_SKILL_NAMES]),
+  ];
 
   for (const hostDir of hostSkillDirs) {
-    for (const skillName of HOST_SKILL_NAMES) {
+    for (const skillName of candidateHostSkills) {
       const skillPath = path.join(hostDir, skillName);
       if (await pathExists(skillPath)) {
         removedHostSkills.push({ hostDir, skillName, skillPath });

@@ -13,7 +13,20 @@ export type ParsedCliCommand =
       dryRun: boolean;
       keepPackage: boolean;
     }
-  | { command: "plan"; goal?: string; specPath?: string; headless: boolean }
+  | {
+      command: "plan";
+      action: "create";
+      goal?: string;
+      specPath?: string;
+      headless: boolean;
+      approve: boolean;
+    }
+  | {
+      command: "plan";
+      action: "approve" | "reject";
+      planPath: string;
+      json: boolean;
+    }
   | {
       command: "run";
       task?: string;
@@ -215,33 +228,7 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   }
 
   if (head === "plan") {
-    let specPath: string | undefined;
-    let headless = false;
-    const goalParts: string[] = [];
-
-    for (let i = 1; i < argv.length; i++) {
-      const token = argv[i]!;
-      if (token === "--spec") {
-        specPath = takeFlagValue(argv, i, "--spec");
-        i++;
-      } else if (token === "--headless") {
-        headless = true;
-      } else if (token.startsWith("--")) {
-        throw new Error(`Unknown flag for plan: ${token}`);
-      } else {
-        goalParts.push(token);
-      }
-    }
-
-    const goal = goalParts.join(" ").trim() || undefined;
-    if (!goal && !specPath) {
-      throw new Error("Provide a goal or --spec <file.md> for `plan`.");
-    }
-    if (goal && specPath) {
-      throw new Error("Cannot combine --spec with a positional goal in `plan`.");
-    }
-
-    return { command: "plan", goal, specPath, headless };
+    return parsePlanArgs(argv.slice(1));
   }
 
   if (head === "resume") {
@@ -306,6 +293,69 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   }
 
   return { command: "run", task, planPath, specPath, stepApproval };
+}
+
+function parsePlanArgs(tokens: string[]): ParsedCliCommand {
+  const action = tokens[0];
+  if (action === "approve" || action === "reject") {
+    let planPath: string | undefined;
+    let json = false;
+
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token === "--json") {
+        json = true;
+      } else if (token.startsWith("--")) {
+        throw new Error(`Unknown flag for plan ${action}: ${token}`);
+      } else if (planPath !== undefined) {
+        throw new Error(
+          `Unexpected extra argument for \`plan ${action}\`: ${token}`,
+        );
+      } else {
+        planPath = token;
+      }
+    }
+
+    if (!planPath) {
+      throw new Error(`Provide a <planPath> for \`plan ${action}\`.`);
+    }
+
+    return { command: "plan", action, planPath, json };
+  }
+
+  let specPath: string | undefined;
+  let headless = false;
+  let approve = false;
+  const goalParts: string[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === "--spec") {
+      specPath = takeFlagValue(tokens, i, "--spec");
+      i++;
+    } else if (token === "--headless") {
+      headless = true;
+    } else if (token === "--approve") {
+      approve = true;
+    } else if (token.startsWith("--")) {
+      throw new Error(`Unknown flag for plan: ${token}`);
+    } else {
+      goalParts.push(token);
+    }
+  }
+
+  const goal = goalParts.join(" ").trim() || undefined;
+  if (!goal && !specPath) {
+    throw new Error("Provide a goal or --spec <file.md> for `plan`.");
+  }
+  if (goal && specPath) {
+    throw new Error("Cannot combine --spec with a positional goal in `plan`.");
+  }
+  if (approve && !headless) {
+    throw new Error("Flag --approve requires --headless in `plan`.");
+  }
+
+  return { command: "plan", action: "create", goal, specPath, headless, approve };
 }
 
 function parseMemoryArgs(tokens: string[]): ParsedCliCommand {

@@ -17,6 +17,13 @@ import {
   getProjectOrchestratorDir,
   getProjectSkillsDir,
 } from "./paths.js";
+import { LEGACY_BUNDLED_SKILL_NAMES, SKILL_PREFIX } from "./setup.js";
+
+const LEGACY_BUNDLED_SKILL_SET = new Set<string>(LEGACY_BUNDLED_SKILL_NAMES);
+const LEGACY_PREFIX_STRIP_RE = new RegExp(
+  `${SKILL_PREFIX}(?=(?:${LEGACY_BUNDLED_SKILL_NAMES.join("|")})\\b)`,
+  "g",
+);
 
 const execFileAsync = promisify(execFile);
 
@@ -223,6 +230,10 @@ async function collectManagedSkillNames(
     }
   }
 
+  for (const legacyName of LEGACY_BUNDLED_SKILL_NAMES) {
+    names.add(legacyName);
+  }
+
   return names;
 }
 
@@ -254,9 +265,24 @@ async function isManagedSkillModified(
   }
 
   // Fallback when manifest is absent: compare against bundled template skill directory.
-  const templateSkillDir = path.join(templatesDir, "skills", skillName);
+  let templateSkillDir = path.join(templatesDir, "skills", skillName);
+  let isLegacyFallback = false;
   if (!(await pathExists(templateSkillDir))) {
-    return true;
+    if (LEGACY_BUNDLED_SKILL_SET.has(skillName)) {
+      const prefixedDir = path.join(
+        templatesDir,
+        "skills",
+        `${SKILL_PREFIX}${skillName}`,
+      );
+      if (await pathExists(prefixedDir)) {
+        templateSkillDir = prefixedDir;
+        isLegacyFallback = true;
+      } else {
+        return true;
+      }
+    } else {
+      return true;
+    }
   }
 
   for (const relFile of relFiles) {
@@ -264,8 +290,22 @@ async function isManagedSkillModified(
     if (!(await pathExists(templateFile))) {
       return true;
     }
+    const actualFile = path.join(skillDir, relFile);
+    if (isLegacyFallback && relFile.toLowerCase().endsWith(".md")) {
+      const [actualContent, templateContent] = await Promise.all([
+        fs.readFile(actualFile, "utf8"),
+        fs.readFile(templateFile, "utf8"),
+      ]);
+      if (
+        normalizeLegacySkillText(actualContent) !==
+        normalizeLegacySkillText(templateContent)
+      ) {
+        return true;
+      }
+      continue;
+    }
     const [actualHash, templateHash] = await Promise.all([
-      sha256File(path.join(skillDir, relFile)),
+      sha256File(actualFile),
       sha256File(templateFile),
     ]);
     if (actualHash !== templateHash) {
@@ -416,4 +456,8 @@ async function reverseRootGitignore(
 
 function normalizeText(value: string): string {
   return value.replace(/\r\n/g, "\n").trim();
+}
+
+function normalizeLegacySkillText(value: string): string {
+  return normalizeText(value).replace(LEGACY_PREFIX_STRIP_RE, "");
 }

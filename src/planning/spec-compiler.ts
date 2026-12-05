@@ -42,6 +42,7 @@ export async function compileSpecToPlanHeadless(input: {
   projectRoot: string;
   specPath: string;
   skipClarification?: boolean;
+  autoApprove?: boolean;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
   skillDirs?: string[];
@@ -59,6 +60,7 @@ export async function compileSpecToPlanHeadless(input: {
     specContent,
     sourceSpecPath: input.specPath,
     skipClarification: input.skipClarification,
+    autoApprove: input.autoApprove,
     plannerProvider: input.plannerProvider,
     maxContextCharacters: input.maxContextCharacters,
     skillDirs: input.skillDirs,

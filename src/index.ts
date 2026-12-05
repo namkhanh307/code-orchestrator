@@ -42,6 +42,7 @@ import {
   approvePlanArtifact,
   computePlanScopeDigest,
   loadPlanArtifact,
+  rejectPlanArtifact,
 } from "./planning/plan-store.js";
 
 const USAGE = `
@@ -52,8 +53,10 @@ Usage:
   code-orchestrator deinit [--dry-run] [--yes] [--force]     Remove code-orchestrator files from current project
   code-orchestrator uninstall [--dry-run] [--yes] [--keep-package] Remove ~/.code-orchestrator/, host skills, and global npm package
   code-orchestrator investigate "<question>" [options] Read-only codebase investigation (--path, --symbol, --json, --save-spec)
-  code-orchestrator plan "<goal>" [--headless]       Interactively clarify and create an execution plan
-  code-orchestrator plan --spec <file.md> [--headless] Compile a Markdown spec into an execution plan
+  code-orchestrator plan "<goal>" [--headless [--approve]] Interactively clarify and create an execution plan
+  code-orchestrator plan --spec <file.md> [--headless [--approve]] Compile a Markdown spec into an execution plan
+  code-orchestrator plan approve <file.json> [--json] Approve a draft execution plan
+  code-orchestrator plan reject <file.json> [--json]  Reject and delete a draft execution plan
   code-orchestrator run "<task>" [--step-approval]   Run the coding orchestrator workflow
   code-orchestrator run --plan <file.json>           Execute an approved plan artifact
   code-orchestrator run --spec <file.md>             Compile a spec and execute the approved plan
@@ -69,6 +72,7 @@ Usage:
 `.trim();
 
 export interface CliDependencies {
+  projectRoot?: string;
   ensureGlobalHome?: typeof ensureGlobalHome;
   initProject?: typeof initProject;
   syncProject?: typeof syncProject;
@@ -445,24 +449,77 @@ export async function runCli(
   }
 
   if (parsed.command === "plan") {
-    if (parsed.headless) {
-      const result = await runHeadless({
-        goal: parsed.goal,
-        specPath: parsed.specPath,
-      });
-      log(formatHeadlessPlanJson(result));
+    if (parsed.action === "create") {
+      if (parsed.headless) {
+        const result = await runHeadless({
+          goal: parsed.goal,
+          specPath: parsed.specPath,
+          autoApprove: parsed.approve,
+        });
+        log(formatHeadlessPlanJson(result));
+        return 0;
+      }
+
+      const io = createTerminalPromptIO();
+      try {
+        await runPlanCommand({
+          goal: parsed.goal,
+          specPath: parsed.specPath,
+          io,
+        });
+      } finally {
+        io.close?.();
+      }
       return 0;
     }
 
-    const io = createTerminalPromptIO();
-    try {
-      await runPlanCommand({
-        goal: parsed.goal,
-        specPath: parsed.specPath,
-        io,
-      });
-    } finally {
-      io.close?.();
+    const projectRoot = deps.projectRoot ?? process.cwd();
+    if (parsed.action === "approve") {
+      const resolvedPlanPath = path.resolve(projectRoot, parsed.planPath);
+      const approved = await approvePlanArtifact(resolvedPlanPath);
+      if (parsed.json) {
+        log(
+          JSON.stringify(
+            {
+              action: "approved",
+              planPath: resolvedPlanPath,
+              planId: approved.id,
+              status: approved.status,
+              stepCount: approved.steps.length,
+              scopeDigest: approved.scopeDigest,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        log(
+          `Plan approved: ${resolvedPlanPath} (${approved.id}, ${approved.steps.length} step(s))`,
+        );
+      }
+      return 0;
+    }
+
+    const rejected = await rejectPlanArtifact(parsed.planPath, {
+      projectRoot,
+    });
+    if (parsed.json) {
+      log(
+        JSON.stringify(
+          {
+            action: "rejected",
+            planPath: rejected.planPath,
+            planId: rejected.plan.id,
+            deleted: true,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      log(
+        `Plan rejected and deleted: ${rejected.planPath} (${rejected.plan.id})`,
+      );
     }
     return 0;
   }

@@ -5,14 +5,14 @@ This distribution includes curated coding skills adapted from [mattpocock/skills
 - **Upstream Repository:** `https://github.com/mattpocock/skills`
 - **Upstream Commit:** `6f7f7831a625f040a8e06a0e7954826b87ce775a`
 - **Bundled Skills (`templates/skills/`):**
-  - `tdd` (from `skills/engineering/tdd`)
-  - `diagnosing-bugs` (from `skills/engineering/diagnosing-bugs`)
-  - `codebase-design` (from `skills/engineering/codebase-design`)
-  - `code-review` (from `skills/engineering/code-review`)
-  - `domain-modeling` (from `skills/engineering/domain-modeling`)
-  - `grilling` (from `skills/productivity/grilling`)
-  - `writing-for-agents` (from `skills/productivity/writing-for-agents`)
-- **Adaptations:** Added `roles` YAML frontmatter for `code-orchestrator` role-aware skill routing, removed upstream `agents/openai.yaml` metadata, and adapted `code-review` to normalize frontmatter quotes, remove upstream tracker-setup boilerplate, and document headless `reviewer` worker execution.
+  - `co-tdd` (from `skills/engineering/tdd`)
+  - `co-diagnosing-bugs` (from `skills/engineering/diagnosing-bugs`)
+  - `co-codebase-design` (from `skills/engineering/codebase-design`)
+  - `co-code-review` (from `skills/engineering/code-review`)
+  - `co-domain-modeling` (from `skills/engineering/domain-modeling`)
+  - `co-grilling` (from `skills/productivity/grilling`)
+  - `co-writing-for-agents` (from `skills/productivity/writing-for-agents`)
+- **Adaptations:** Added the `co-` skill name prefix, `roles` YAML frontmatter for `code-orchestrator` role-aware skill routing, removed upstream `agents/openai.yaml` metadata, and adapted `co-code-review` to normalize frontmatter quotes, remove upstream tracker-setup boilerplate, and document headless `reviewer` worker execution.
 
 ## MIT License
 

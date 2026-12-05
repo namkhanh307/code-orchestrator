@@ -17,6 +17,10 @@ const VALID_SKILL_ROLES = new Set<SkillRole>([
 ]);
 
 const CONDUCTOR_META_SKILLS = new Set([
+  "co-conductor",
+  "co-investigate",
+  "co-plan-task",
+  "co-run-task",
   "conductor",
   "investigate",
   "plan-task",

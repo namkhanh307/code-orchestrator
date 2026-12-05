@@ -8,7 +8,11 @@ import { promisify } from "node:util";
 
 import { deinitProject, type DeinitResult } from "../../src/cli/deinit.js";
 import { initProject } from "../../src/cli/init.js";
-import { ensureGlobalHome, HOST_SKILL_NAMES } from "../../src/cli/setup.js";
+import {
+  ensureGlobalHome,
+  HOST_SKILL_NAMES,
+  LEGACY_HOST_SKILL_NAMES,
+} from "../../src/cli/setup.js";
 import { uninstallGlobal, type UninstallResult } from "../../src/cli/uninstall.js";
 import { runCli } from "../../src/index.js";
 import type { PromptIO } from "../../src/planning/interview.js";
@@ -73,7 +77,7 @@ test("deinitProject cleanly reverses initProject and reports nothingToRemove on 
     assert.ok(result.removedPaths.includes(".skills"));
     assert.ok(result.removedPaths.includes("AGENTS.md"));
     assert.ok(result.removedPaths.includes(".gitignore"));
-    assert.ok(result.skillsRemoved.includes("typescript-strict"));
+    assert.ok(result.skillsRemoved.includes("co-typescript-strict"));
     assert.deepEqual(result.skillsSkipped, []);
     assert.deepEqual(result.skillsPreserved, []);
 
@@ -215,23 +219,23 @@ test("deinitProject preserves project-only skills and skips locally modified man
     await fs.mkdir(customSkillDir, { recursive: true });
     await fs.writeFile(path.join(customSkillDir, "SKILL.md"), "CUSTOM SKILL", "utf8");
 
-    const modifiedSkillPath = path.join(projectDir, ".skills", "code-review", "SKILL.md");
+    const modifiedSkillPath = path.join(projectDir, ".skills", "co-code-review", "SKILL.md");
     await fs.writeFile(modifiedSkillPath, "USER MODIFIED", "utf8");
 
     const first = await deinitProject(projectDir, { homeDir });
     assert.deepEqual(first.skillsPreserved, ["custom-skill"]);
-    assert.deepEqual(first.skillsSkipped, ["code-review"]);
-    assert.ok(first.skillsRemoved.includes("typescript-strict"));
+    assert.deepEqual(first.skillsSkipped, ["co-code-review"]);
+    assert.ok(first.skillsRemoved.includes("co-typescript-strict"));
     assert.ok(first.updatedPaths.includes(".skills"));
-    assert.equal(await pathExists(path.join(projectDir, ".skills", "typescript-strict")), false);
+    assert.equal(await pathExists(path.join(projectDir, ".skills", "co-typescript-strict")), false);
     assert.equal(await fs.readFile(modifiedSkillPath, "utf8"), "USER MODIFIED");
     assert.equal(await fs.readFile(path.join(customSkillDir, "SKILL.md"), "utf8"), "CUSTOM SKILL");
 
     const forced = await deinitProject(projectDir, { homeDir, force: true });
     assert.deepEqual(forced.skillsPreserved, ["custom-skill"]);
     assert.deepEqual(forced.skillsSkipped, []);
-    assert.deepEqual(forced.skillsRemoved, ["code-review"]);
-    assert.equal(await pathExists(path.join(projectDir, ".skills", "code-review")), false);
+    assert.deepEqual(forced.skillsRemoved, ["co-code-review"]);
+    assert.equal(await pathExists(path.join(projectDir, ".skills", "co-code-review")), false);
     assert.equal(await fs.readFile(path.join(customSkillDir, "SKILL.md"), "utf8"), "CUSTOM SKILL");
 
     // Removing the remaining custom skill leaves .skills empty so deinit removes .skills itself
@@ -435,7 +439,7 @@ function makeDeinitResult(overrides: Partial<DeinitResult> = {}): DeinitResult {
     dryRun: Boolean(overrides.dryRun),
     removedPaths: [".code-orchestrator", ".skills"],
     updatedPaths: [],
-    skillsRemoved: ["typescript-strict"],
+    skillsRemoved: ["co-typescript-strict"],
     skillsSkipped: [],
     skillsPreserved: [],
     worktreesRemoved: [],
@@ -455,8 +459,8 @@ function makeUninstallResult(overrides: Partial<UninstallResult> = {}): Uninstal
     removedHostSkills: [
       {
         hostDir: "/tmp/agy",
-        skillName: "plan-task",
-        skillPath: "/tmp/agy/plan-task",
+        skillName: "co-plan-task",
+        skillPath: "/tmp/agy/co-plan-task",
       },
     ],
     packageName: "coding-orchestrator",
@@ -604,4 +608,91 @@ test("runCli uninstall handles --dry-run, confirmation, --yes, and package unins
   });
   assert.equal(okExit, 0);
   assert.ok(okLogs.some((line) => line.includes("code-orchestrator deinit")));
+});
+
+test("deinitProject cleans up untouched legacy unprefixed skills without manifest while skipping modified legacy skills", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-deinit-legacy-"));
+  try {
+    const projectDir = path.join(tempRoot, "project");
+    const tsDir = path.join(projectDir, ".skills", "typescript-strict");
+    const codeReviewDir = path.join(projectDir, ".skills", "code-review");
+    const customDir = path.join(projectDir, ".skills", "my-custom");
+    await fs.mkdir(tsDir, { recursive: true });
+    await fs.mkdir(codeReviewDir, { recursive: true });
+    await fs.mkdir(customDir, { recursive: true });
+
+    const templateTs = await fs.readFile(
+      path.resolve("templates", "skills", "co-typescript-strict", "SKILL.md"),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(tsDir, "SKILL.md"),
+      templateTs.replace(/name:\s*co-typescript-strict/, "name: typescript-strict"),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(codeReviewDir, "SKILL.md"),
+      "CUSTOM MODIFIED LEGACY CODE REVIEW",
+      "utf8",
+    );
+    await fs.writeFile(path.join(customDir, "SKILL.md"), "MY CUSTOM", "utf8");
+
+    const first = await deinitProject(projectDir);
+    assert.deepEqual(first.skillsRemoved, ["typescript-strict"]);
+    assert.deepEqual(first.skillsSkipped, ["code-review"]);
+    assert.deepEqual(first.skillsPreserved, ["my-custom"]);
+    assert.equal(await pathExists(tsDir), false);
+    assert.equal(await pathExists(codeReviewDir), true);
+    assert.equal(await pathExists(customDir), true);
+
+    const forced = await deinitProject(projectDir, { force: true });
+    assert.deepEqual(forced.skillsRemoved, ["code-review"]);
+    assert.deepEqual(forced.skillsSkipped, []);
+    assert.deepEqual(forced.skillsPreserved, ["my-custom"]);
+    assert.equal(await pathExists(codeReviewDir), false);
+    assert.equal(await pathExists(customDir), true);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("uninstallGlobal removes both co- prefixed and legacy unprefixed host skills", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-uninstall-legacy-"));
+  try {
+    const homeDir = path.join(tempRoot, ".code-orchestrator");
+    const hostDir = path.join(tempRoot, "host-skills");
+    await ensureGlobalHome({
+      homeDir,
+      hostSkillDirs: [hostDir],
+      syncGlobalHostSkills: true,
+    });
+
+    for (const legacySkill of LEGACY_HOST_SKILL_NAMES) {
+      const legacyDir = path.join(hostDir, legacySkill);
+      await fs.mkdir(legacyDir, { recursive: true });
+      await fs.writeFile(path.join(legacyDir, "SKILL.md"), `name: ${legacySkill}`, "utf8");
+    }
+
+    const unrelatedDir = path.join(hostDir, "other-tool-skill");
+    await fs.mkdir(unrelatedDir, { recursive: true });
+    await fs.writeFile(path.join(unrelatedDir, "SKILL.md"), "KEEP", "utf8");
+
+    const res = await uninstallGlobal({
+      homeDir,
+      hostSkillDirs: [hostDir],
+      keepPackage: true,
+    });
+
+    const removedNames = res.removedHostSkills.map((item) => item.skillName).sort();
+    assert.deepEqual(
+      removedNames,
+      [...HOST_SKILL_NAMES, ...LEGACY_HOST_SKILL_NAMES].sort(),
+    );
+    for (const skillName of [...HOST_SKILL_NAMES, ...LEGACY_HOST_SKILL_NAMES]) {
+      assert.equal(await pathExists(path.join(hostDir, skillName)), false);
+    }
+    assert.equal(await fs.readFile(path.join(unrelatedDir, "SKILL.md"), "utf8"), "KEEP");
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
 });

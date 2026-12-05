@@ -218,10 +218,10 @@ describe("investigate CLI command", () => {
 
       assert.ok(result.syncedHostSkillDirs.includes(path.resolve(tmpHostSkills)));
       const investigateSkill = await fs.readFile(
-        path.join(tmpHostSkills, "investigate", "SKILL.md"),
+        path.join(tmpHostSkills, "co-investigate", "SKILL.md"),
         "utf8",
       );
-      assert.match(investigateSkill, /investigate/i);
+      assert.match(investigateSkill, /name:\s*co-investigate/);
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }

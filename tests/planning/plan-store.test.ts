@@ -11,6 +11,7 @@ import {
   listPlanArtifacts,
   loadPlanArtifact,
   orderPlanSteps,
+  rejectPlanArtifact,
   savePlanArtifact,
 } from "../../src/planning/plan-store.js";
 import type { PlanStep, TaskPlan } from "../../src/schemas/plan.js";
@@ -100,6 +101,83 @@ test("savePlanArtifact, loadPlanArtifact, approvePlanArtifact, and listPlanArtif
     assert.equal(listed.length, 1);
     assert.equal(listed[0]?.plan.status, "approved");
     assert.equal(listed[0]?.path, savedPath);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("rejectPlanArtifact deletes valid plans inside .code-orchestrator/plans and rejects unsafe paths", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-plan-reject-"));
+
+  try {
+    const taskPlan: TaskPlan = {
+      objective: "Draft to reject",
+      assumptions: [],
+      risks: [],
+      selectedSkills: [],
+      steps: [makeStep("step-1")],
+      validationCommands: ["npm run typecheck"],
+    };
+
+    const draftPlan = createPlanArtifact({
+      taskPlan,
+      sourceTask: "Reject me",
+      id: "2026-12-05-reject-me-0001",
+    });
+    const savedPath = await savePlanArtifact(tempRoot, draftPlan);
+
+    const rejected = await rejectPlanArtifact(savedPath, { projectRoot: tempRoot });
+    assert.equal(rejected.plan.id, "2026-12-05-reject-me-0001");
+    await assert.rejects(fs.access(savedPath));
+
+    const outsideFile = path.join(tempRoot, "outside.json");
+    await fs.writeFile(outsideFile, "{}", "utf8");
+    await assert.rejects(
+      () => rejectPlanArtifact("../outside.json", { projectRoot: tempRoot }),
+      /Refusing to reject plan outside/,
+    );
+    await assert.rejects(
+      () => rejectPlanArtifact(outsideFile, { projectRoot: tempRoot }),
+      /Refusing to reject plan outside/,
+    );
+    await fs.access(outsideFile);
+
+    const plansDir = path.join(tempRoot, ".code-orchestrator", "plans");
+    const nonJsonPath = path.join(plansDir, "notes.txt");
+    await fs.writeFile(nonJsonPath, "not a plan", "utf8");
+    await assert.rejects(
+      () => rejectPlanArtifact(nonJsonPath, { projectRoot: tempRoot }),
+      /non-\.json file/,
+    );
+
+    const invalidPlanPath = path.join(plansDir, "invalid.json");
+    await fs.writeFile(invalidPlanPath, JSON.stringify({ bogus: true }), "utf8");
+    await assert.rejects(() =>
+      rejectPlanArtifact(invalidPlanPath, { projectRoot: tempRoot }),
+    );
+    await fs.access(invalidPlanPath);
+
+    const targetForSymlink = path.join(tempRoot, "target.json");
+    await fs.writeFile(targetForSymlink, "{}", "utf8");
+    const symlinkPath = path.join(plansDir, "link.json");
+    try {
+      await fs.symlink(targetForSymlink, symlinkPath);
+      await assert.rejects(
+        () => rejectPlanArtifact(symlinkPath, { projectRoot: tempRoot }),
+        /not a symlink/,
+      );
+    } catch (error) {
+      if (
+        !(
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "EPERM"
+        )
+      ) {
+        throw error;
+      }
+    }
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }

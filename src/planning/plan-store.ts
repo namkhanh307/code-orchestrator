@@ -272,6 +272,42 @@ export async function approvePlanArtifact(
   });
 }
 
+export async function rejectPlanArtifact(
+  planFilePath: string,
+  options: { projectRoot?: string } = {},
+): Promise<{ planPath: string; plan: PlanArtifact }> {
+  const projectRoot = path.resolve(options.projectRoot ?? process.cwd());
+  const plansDir = path.resolve(getProjectPlansDir(projectRoot));
+  const resolvedPath = path.resolve(projectRoot, planFilePath);
+
+  const rel = path.relative(plansDir, resolvedPath);
+  if (
+    !rel ||
+    rel === "." ||
+    rel.startsWith("..") ||
+    path.isAbsolute(rel) ||
+    !resolvedPath.toLowerCase().endsWith(".json")
+  ) {
+    throw new Error(
+      `Refusing to reject plan outside "${plansDir}" or non-.json file: "${planFilePath}".`,
+    );
+  }
+
+  const stat = await fs.lstat(resolvedPath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(
+      `Plan path must be a regular file (not a symlink or directory): "${planFilePath}".`,
+    );
+  }
+
+  const lockPath = path.join(plansDir, ".write.lock");
+  return withFileLock(lockPath, async () => {
+    const plan = await loadPlanArtifact(resolvedPath);
+    await fs.rm(resolvedPath, { force: true });
+    return { planPath: resolvedPath, plan };
+  });
+}
+
 export async function listPlanArtifacts(
   projectRoot: string,
 ): Promise<Array<{ path: string; plan: PlanArtifact }>> {

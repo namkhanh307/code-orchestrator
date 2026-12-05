@@ -17,6 +17,9 @@
       "effort": "medium"
     }
   },
+  "worktree": {
+    "enabled": false
+  },
   "verifyCommands": [
     "npm run typecheck",
     "npm run build",

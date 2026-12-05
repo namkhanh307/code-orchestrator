@@ -62,7 +62,7 @@ code-orchestrator --version
 
 ## First-Time Machine Setup
 
-Seed `~/.code-orchestrator/` (`config.json`, default workflows, and bundled skills: `conductor`, `typescript-strict`, `tdd`, `diagnosing-bugs`, `codebase-design`, `code-review`, `domain-modeling`, `grilling`, and `writing-for-agents`):
+Seed `~/.code-orchestrator/` (`config.json`, default workflows, and bundled skills: `co-conductor`, `co-typescript-strict`, `co-tdd`, `co-diagnosing-bugs`, `co-codebase-design`, `co-code-review`, `co-domain-modeling`, `co-grilling`, `co-writing-for-agents`, `co-investigate`, `co-plan-task`, and `co-run-task`):
 
 ```bash
 code-orchestrator setup
@@ -104,7 +104,9 @@ This creates `.skills/`, `.code-orchestrator/workflow.json`, `.code-orchestrator
 ```bash
 # Plan interactively (or compile a Markdown spec)
 code-orchestrator plan "Add user profile endpoint"
-code-orchestrator plan --spec spec.md [--headless]
+code-orchestrator plan --spec spec.md [--headless [--approve]]
+code-orchestrator plan approve .code-orchestrator/plans/<plan-id>.json [--json]
+code-orchestrator plan reject .code-orchestrator/plans/<plan-id>.json [--json]
 
 # Execute an approved plan (pause after each step with --step-approval)
 code-orchestrator run --plan .code-orchestrator/plans/<plan-id>.json [--step-approval]
@@ -139,7 +141,7 @@ code-orchestrator skills list [--role conductor|planner|implementer|reviewer] [-
   ```bash
   code-orchestrator uninstall [--dry-run] [--yes] [--keep-package]
   ```
-  Removes `~/.code-orchestrator/`, removes `investigate`, `plan-task`, and `run-task` from detected Antigravity/Copilot global skill directories, and runs `npm uninstall -g coding-orchestrator` (skip with `--keep-package`). Use `--dry-run` to preview or `--yes` (`-y`) to skip interactive confirmation.
+  Removes `~/.code-orchestrator/`, removes `co-investigate`, `co-plan-task`, and `co-run-task` (plus any legacy unprefixed `investigate`, `plan-task`, `run-task`) from detected Antigravity/Copilot global skill directories, and runs `npm uninstall -g coding-orchestrator` (skip with `--keep-package`). Use `--dry-run` to preview or `--yes` (`-y`) to skip interactive confirmation.
 
 ---
 

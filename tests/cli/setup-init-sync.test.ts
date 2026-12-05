@@ -4,90 +4,406 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { getGlobalHostSkillDirs } from "../../src/cli/paths.js";
 import { ensureGlobalHome } from "../../src/cli/setup.js";
-import { initProject } from "../../src/cli/init.js";
+import {
+  ensureAgentsSessionEntryProtocol,
+  initProject,
+} from "../../src/cli/init.js";
 import { syncProject } from "../../src/cli/sync.js";
 
-test("ensureGlobalHome seeds ~/.code-orchestrator without overwriting existing files", async () => {
+test("getGlobalHostSkillDirs resolves host skill paths with includeMissingParents gating", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-host-dirs-"));
+  try {
+    const emptyHome = path.join(tempRoot, "empty-home");
+    await fs.mkdir(emptyHome, { recursive: true });
+
+    assert.deepEqual(
+      getGlobalHostSkillDirs({
+        userHomeDir: emptyHome,
+        env: {},
+        includeMissingParents: false,
+      }),
+      [],
+    );
+
+    assert.deepEqual(
+      getGlobalHostSkillDirs({
+        userHomeDir: emptyHome,
+        env: {},
+        includeMissingParents: true,
+      }),
+      [
+        path.join(emptyHome, ".gemini", "antigravity", "skills"),
+        path.join(emptyHome, ".copilot", "skills"),
+      ],
+    );
+
+    await fs.mkdir(path.join(emptyHome, ".copilot"), { recursive: true });
+    assert.deepEqual(
+      getGlobalHostSkillDirs({
+        userHomeDir: emptyHome,
+        env: {},
+        includeMissingParents: false,
+      }),
+      [path.join(emptyHome, ".copilot", "skills")],
+    );
+
+    const customAgy = path.join(tempRoot, "custom-agy");
+    const customCopilot = path.join(tempRoot, "custom-copilot");
+    assert.deepEqual(
+      getGlobalHostSkillDirs({
+        userHomeDir: emptyHome,
+        env: { AGY_SKILLS_DIR: customAgy, COPILOT_SKILLS_DIR: customCopilot },
+        includeMissingParents: false,
+      }),
+      [customAgy, customCopilot],
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("ensureGlobalHome seeds ~/.code-orchestrator without overwriting existing files and skips real host dirs when homeDir is isolated", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-home-"));
-  const homeDir = path.join(tempRoot, ".code-orchestrator");
+  try {
+    const homeDir = path.join(tempRoot, ".code-orchestrator");
+    const result = await ensureGlobalHome({ homeDir });
 
-  await ensureGlobalHome({ homeDir });
+    assert.deepEqual(result.syncedHostSkillDirs, []);
 
-  const configRaw = await fs.readFile(path.join(homeDir, "config.json"), "utf8");
-  assert.match(configRaw, /"verifyCommands"/);
+    const configRaw = await fs.readFile(path.join(homeDir, "config.json"), "utf8");
+    assert.match(configRaw, /"verifyCommands"/);
 
-  const skillPath = path.join(homeDir, "skills", "typescript-strict", "SKILL.md");
-  await fs.writeFile(skillPath, "CUSTOM GLOBAL SKILL", "utf8");
+    const skillPath = path.join(homeDir, "skills", "typescript-strict", "SKILL.md");
+    await fs.writeFile(skillPath, "CUSTOM GLOBAL SKILL", "utf8");
 
-  await ensureGlobalHome({ homeDir });
-  const afterSecondRun = await fs.readFile(skillPath, "utf8");
-  assert.equal(afterSecondRun, "CUSTOM GLOBAL SKILL");
+    await ensureGlobalHome({ homeDir });
+    const afterSecondRun = await fs.readFile(skillPath, "utf8");
+    assert.equal(afterSecondRun, "CUSTOM GLOBAL SKILL");
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
-test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, and .gitignore", async () => {
+test("ensureGlobalHome syncs plan-task and run-task into hostSkillDirs unless customized, overwriting only with force", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-host-sync-"));
+  try {
+    const homeDir = path.join(tempRoot, ".code-orchestrator");
+    const hostDir = path.join(tempRoot, "host-skills");
+
+    const first = await ensureGlobalHome({ homeDir, hostSkillDirs: [hostDir] });
+    assert.deepEqual(first.syncedHostSkillDirs, [hostDir]);
+
+    const planTaskPath = path.join(hostDir, "plan-task", "SKILL.md");
+    const runTaskPath = path.join(hostDir, "run-task", "SKILL.md");
+    assert.match(await fs.readFile(planTaskPath, "utf8"), /name: plan-task/);
+    assert.match(await fs.readFile(runTaskPath, "utf8"), /name: run-task/);
+
+    await fs.writeFile(planTaskPath, "CUSTOM HOST PLAN TASK", "utf8");
+    await ensureGlobalHome({ homeDir, hostSkillDirs: [hostDir] });
+    assert.equal(await fs.readFile(planTaskPath, "utf8"), "CUSTOM HOST PLAN TASK");
+
+    await ensureGlobalHome({ homeDir, hostSkillDirs: [hostDir], force: true });
+    assert.match(await fs.readFile(planTaskPath, "utf8"), /name: plan-task/);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, .gitignore, and manifest idempotently", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-init-"));
-  const homeDir = path.join(tempRoot, "global-home");
-  const projectDir = path.join(tempRoot, "my-app");
-  await fs.mkdir(projectDir, { recursive: true });
+  try {
+    const homeDir = path.join(tempRoot, "global-home");
+    const projectDir = path.join(tempRoot, "my-app");
+    await fs.mkdir(projectDir, { recursive: true });
 
-  await initProject(projectDir, { homeDir });
+    await fs.writeFile(path.join(projectDir, ".gitignore"), "node_modules/\n", "utf8");
+    await fs.writeFile(path.join(projectDir, "AGENTS.md"), "# Existing AGENTS\n", "utf8");
 
-  const agentMd = await fs.readFile(path.join(projectDir, "AGENTS.md"), "utf8");
-  assert.match(agentMd, /# AGENTS\.md/);
+    await initProject(projectDir, { homeDir });
 
-  const skillMd = await fs.readFile(
-    path.join(projectDir, ".skills", "typescript-strict", "SKILL.md"),
-    "utf8",
-  );
-  assert.match(skillMd, /name: typescript-strict/);
+    const agentMd = await fs.readFile(path.join(projectDir, "AGENTS.md"), "utf8");
+    assert.match(agentMd, /# Existing AGENTS/);
+    assert.match(agentMd, /## Session Entry Protocol/);
+    assert.equal(agentMd.match(/## Session Entry Protocol/g)?.length, 1);
 
-  const workflowRaw = await fs.readFile(
-    path.join(projectDir, ".code-orchestrator", "workflow.json"),
-    "utf8",
-  );
-  assert.match(workflowRaw, /verifyCommands/);
+    await initProject(projectDir, { homeDir });
+    const agentMdSecond = await fs.readFile(path.join(projectDir, "AGENTS.md"), "utf8");
+    assert.equal(agentMdSecond.match(/## Session Entry Protocol/g)?.length, 1);
 
-  const memoryRaw = await fs.readFile(
-    path.join(projectDir, ".code-orchestrator", "memory.json"),
-    "utf8",
-  );
-  assert.deepEqual(JSON.parse(memoryRaw), { entries: [] });
+    const skillMd = await fs.readFile(
+      path.join(projectDir, ".skills", "typescript-strict", "SKILL.md"),
+      "utf8",
+    );
+    assert.match(skillMd, /name: typescript-strict/);
 
-  const gitignore = await fs.readFile(path.join(projectDir, ".gitignore"), "utf8");
-  assert.match(gitignore, /\.worktrees\//);
-  assert.match(gitignore, /\.code-orchestrator\/runs\//);
+    const workflowRaw = await fs.readFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      "utf8",
+    );
+    assert.match(workflowRaw, /verifyCommands/);
+
+    const memoryRaw = await fs.readFile(
+      path.join(projectDir, ".code-orchestrator", "memory.json"),
+      "utf8",
+    );
+    assert.deepEqual(JSON.parse(memoryRaw), { entries: [] });
+
+    await fs.access(path.join(projectDir, ".code-orchestrator", "specs"));
+    await fs.access(path.join(projectDir, ".code-orchestrator", "plans"));
+    await fs.access(path.join(projectDir, ".code-orchestrator", "runs"));
+    await fs.access(path.join(projectDir, ".code-orchestrator", "memory", "domains"));
+
+    const manifestRaw = await fs.readFile(
+      path.join(projectDir, ".code-orchestrator", ".skill-sync-manifest.json"),
+      "utf8",
+    );
+    const manifest = JSON.parse(manifestRaw) as { schemaVersion: number; files: Record<string, string> };
+    assert.equal(manifest.schemaVersion, 1);
+    assert.ok(manifest.files["typescript-strict/SKILL.md"]);
+
+    const rootGitignore = await fs.readFile(path.join(projectDir, ".gitignore"), "utf8");
+    assert.match(rootGitignore, /node_modules\//);
+    assert.match(rootGitignore, /\.worktrees\//);
+    assert.match(rootGitignore, /\.code-orchestrator\/runs\//);
+
+    const orchGitignore = await fs.readFile(
+      path.join(projectDir, ".code-orchestrator", ".gitignore"),
+      "utf8",
+    );
+    assert.match(orchGitignore, /runs\//);
+    assert.match(orchGitignore, /specs\/draft-spec\.md/);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
-test("syncProject updates global skills while preserving project-only skills", async () => {
+test("syncProject updates unmodified skills, skips user-modified skills unless force, and preserves project-only skills", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-sync-"));
-  const homeDir = path.join(tempRoot, "global-home");
-  const projectDir = path.join(tempRoot, "my-app");
-  await fs.mkdir(projectDir, { recursive: true });
+  try {
+    const homeDir = path.join(tempRoot, "global-home");
+    const projectDir = path.join(tempRoot, "my-app");
+    const hostDir = path.join(tempRoot, "host-skills");
+    await fs.mkdir(projectDir, { recursive: true });
 
-  await initProject(projectDir, { homeDir });
+    await initProject(projectDir, { homeDir });
 
-  // Add a project-only skill
-  const localOnlyDir = path.join(projectDir, ".skills", "local-only");
-  await fs.mkdir(localOnlyDir, { recursive: true });
-  await fs.writeFile(path.join(localOnlyDir, "SKILL.md"), "LOCAL ONLY", "utf8");
+    // Add a project-only skill
+    const localOnlyDir = path.join(projectDir, ".skills", "local-only");
+    await fs.mkdir(localOnlyDir, { recursive: true });
+    await fs.writeFile(path.join(localOnlyDir, "SKILL.md"), "LOCAL ONLY", "utf8");
 
-  // Update a global skill
-  const globalSkillPath = path.join(homeDir, "skills", "typescript-strict", "SKILL.md");
-  await fs.writeFile(
-    globalSkillPath,
-    "---\nname: typescript-strict\ndescription: Updated desc\n---\n\nUPDATED BODY\n",
-    "utf8",
-  );
+    // Customize one project skill locally
+    const projectCodeReviewPath = path.join(projectDir, ".skills", "code-review", "SKILL.md");
+    await fs.writeFile(projectCodeReviewPath, "USER MODIFIED CODE REVIEW", "utf8");
 
-  await syncProject(projectDir, { homeDir });
+    // Update global skills
+    const globalTsPath = path.join(homeDir, "skills", "typescript-strict", "SKILL.md");
+    await fs.writeFile(
+      globalTsPath,
+      "---\nname: typescript-strict\ndescription: Updated desc\n---\n\nUPDATED BODY\n",
+      "utf8",
+    );
+    const globalCodeReviewPath = path.join(homeDir, "skills", "code-review", "SKILL.md");
+    await fs.writeFile(
+      globalCodeReviewPath,
+      "---\nname: code-review\ndescription: Updated review\n---\n\nUPSTREAM REVIEW\n",
+      "utf8",
+    );
 
-  const syncedSkill = await fs.readFile(
-    path.join(projectDir, ".skills", "typescript-strict", "SKILL.md"),
-    "utf8",
-  );
-  assert.match(syncedSkill, /UPDATED BODY/);
+    const syncResult = await syncProject(projectDir, {
+      homeDir,
+      hostSkillDirs: [hostDir],
+    });
 
-  const preservedLocal = await fs.readFile(path.join(localOnlyDir, "SKILL.md"), "utf8");
-  assert.equal(preservedLocal, "LOCAL ONLY");
+    assert.ok(syncResult.skillsUpdated.includes("typescript-strict"));
+    assert.ok(syncResult.skillsSkipped.includes("code-review"));
+    assert.deepEqual(syncResult.syncedHostSkillDirs, [hostDir]);
+
+    const syncedSkill = await fs.readFile(
+      path.join(projectDir, ".skills", "typescript-strict", "SKILL.md"),
+      "utf8",
+    );
+    assert.match(syncedSkill, /UPDATED BODY/);
+
+    assert.equal(
+      await fs.readFile(projectCodeReviewPath, "utf8"),
+      "USER MODIFIED CODE REVIEW",
+    );
+    assert.equal(
+      await fs.readFile(path.join(localOnlyDir, "SKILL.md"), "utf8"),
+      "LOCAL ONLY",
+    );
+
+    const forcedResult = await syncProject(projectDir, {
+      homeDir,
+      hostSkillDirs: [hostDir],
+      force: true,
+    });
+    assert.ok(forcedResult.skillsUpdated.includes("code-review"));
+    assert.match(await fs.readFile(projectCodeReviewPath, "utf8"), /name: code-review/);
+    assert.equal(
+      await fs.readFile(path.join(localOnlyDir, "SKILL.md"), "utf8"),
+      "LOCAL ONLY",
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+async function withEnv(
+  overrides: Record<string, string | undefined>,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const previous = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(overrides)) {
+    previous.set(key, process.env[key]);
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [key, value] of previous.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+test("ensureGlobalHome with isolated homeDir syncs only env-override host skill dirs", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-env-host-"));
+  try {
+    const homeDir = path.join(tempRoot, ".code-orchestrator");
+    const customAgy = path.join(tempRoot, "agy-skills");
+
+    await withEnv(
+      { AGY_SKILLS_DIR: customAgy, COPILOT_SKILLS_DIR: undefined },
+      async () => {
+        const result = await ensureGlobalHome({ homeDir });
+        assert.deepEqual(result.syncedHostSkillDirs, [path.resolve(customAgy)]);
+        assert.match(
+          await fs.readFile(path.join(customAgy, "plan-task", "SKILL.md"), "utf8"),
+          /name: plan-task/,
+        );
+      },
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("syncProject without homeDir syncs env host skill dirs and respects syncGlobalHostSkills: false", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-sync-default-"));
+  try {
+    const fakeUserHome = path.join(tempRoot, "user-home");
+    const projectDir = path.join(tempRoot, "repo");
+    const agyDir = path.join(tempRoot, "agy-skills");
+    const copilotDir = path.join(tempRoot, "copilot-skills");
+    await fs.mkdir(fakeUserHome, { recursive: true });
+    await fs.mkdir(projectDir, { recursive: true });
+
+    await withEnv(
+      {
+        HOME: fakeUserHome,
+        USERPROFILE: fakeUserHome,
+        AGY_SKILLS_DIR: agyDir,
+        COPILOT_SKILLS_DIR: copilotDir,
+      },
+      async () => {
+        await initProject(projectDir);
+        const syncResult = await syncProject(projectDir);
+
+        assert.deepEqual(syncResult.syncedHostSkillDirs, [
+          path.resolve(agyDir),
+          path.resolve(copilotDir),
+        ]);
+        assert.match(
+          await fs.readFile(path.join(agyDir, "plan-task", "SKILL.md"), "utf8"),
+          /name: plan-task/,
+        );
+        assert.match(
+          await fs.readFile(path.join(copilotDir, "run-task", "SKILL.md"), "utf8"),
+          /name: run-task/,
+        );
+      },
+    );
+
+    const disabledAgy = path.join(tempRoot, "disabled-agy");
+    const disabledCopilot = path.join(tempRoot, "disabled-copilot");
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({ syncGlobalHostSkills: false }, null, 2),
+      "utf8",
+    );
+
+    await withEnv(
+      {
+        HOME: fakeUserHome,
+        USERPROFILE: fakeUserHome,
+        AGY_SKILLS_DIR: disabledAgy,
+        COPILOT_SKILLS_DIR: disabledCopilot,
+      },
+      async () => {
+        const disabledResult = await syncProject(projectDir);
+        assert.deepEqual(disabledResult.syncedHostSkillDirs, []);
+        await assert.rejects(
+          fs.access(path.join(disabledAgy, "plan-task", "SKILL.md")),
+        );
+      },
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("ensureAgentsSessionEntryProtocol appends only the Session Entry Protocol section when followed by another heading", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-agents-sec-"));
+  try {
+    const templatesDir = path.join(tempRoot, "templates");
+    const projectDir = path.join(tempRoot, "repo");
+    await fs.mkdir(templatesDir, { recursive: true });
+    await fs.mkdir(projectDir, { recursive: true });
+
+    await fs.writeFile(
+      path.join(templatesDir, "AGENTS.md"),
+      [
+        "# Template",
+        "",
+        "## Intro",
+        "- Before",
+        "",
+        "## Session Entry Protocol",
+        "- Entry 1",
+        "- Entry 2",
+        "",
+        "## Trailing Section",
+        "- Should not copy",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await fs.writeFile(path.join(projectDir, "AGENTS.md"), "# Project\n", "utf8");
+
+    await ensureAgentsSessionEntryProtocol(projectDir, templatesDir);
+    await ensureAgentsSessionEntryProtocol(projectDir, templatesDir);
+
+    const content = await fs.readFile(path.join(projectDir, "AGENTS.md"), "utf8");
+    assert.match(content, /# Project/);
+    assert.match(content, /## Session Entry Protocol/);
+    assert.match(content, /- Entry 1/);
+    assert.match(content, /- Entry 2/);
+    assert.doesNotMatch(content, /## Trailing Section/);
+    assert.doesNotMatch(content, /Should not copy/);
+    assert.equal(content.match(/## Session Entry Protocol/g)?.length, 1);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
 });

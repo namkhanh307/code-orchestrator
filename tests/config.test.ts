@@ -16,6 +16,7 @@ test("loadConfig returns defaults with zero API keys when no JSON files exist", 
   assert.equal(config.roles.planner.provider, DEFAULT_CONFIG.roles.planner.provider);
   assert.equal(config.roles.implementer.effort, "medium");
   assert.equal(config.worktree?.enabled, true);
+  assert.equal(config.syncGlobalHostSkills, true);
   assert.equal(config.repositoryPath, path.resolve(tempRoot));
 });
 
@@ -72,4 +73,37 @@ test("loadConfig merges global config and project workflow.json with project pre
     projectRoot: projectDir,
   });
   assert.equal(overridden.worktree?.enabled, true);
+});
+
+test("loadConfig merges syncGlobalHostSkills with project precedence", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-cfg-host-"));
+  try {
+    const globalPath = path.join(tempRoot, "global.json");
+    const projectDir = path.join(tempRoot, "repo");
+    await fs.mkdir(path.join(projectDir, ".code-orchestrator"), { recursive: true });
+
+    await fs.writeFile(
+      globalPath,
+      JSON.stringify({ syncGlobalHostSkills: false }),
+    );
+
+    const globalDisabled = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.equal(globalDisabled.syncGlobalHostSkills, false);
+
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({ syncGlobalHostSkills: true }),
+    );
+
+    const projectEnabled = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.equal(projectEnabled.syncGlobalHostSkills, true);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
 });

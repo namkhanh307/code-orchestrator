@@ -34,6 +34,7 @@ const ConfigFileSchema = z.object({
     })
     .partial()
     .optional(),
+  syncGlobalHostSkills: z.boolean().optional(),
 });
 
 export type RoleConfig = z.infer<typeof RoleConfigSchema>;
@@ -52,6 +53,7 @@ export interface OrchestratorConfig {
   worktree?: {
     enabled: boolean;
   };
+  syncGlobalHostSkills?: boolean;
   repositoryPath: string;
 }
 
@@ -82,6 +84,7 @@ export const DEFAULT_CONFIG: Omit<OrchestratorConfig, "repositoryPath"> = {
   worktree: {
     enabled: true,
   },
+  syncGlobalHostSkills: true,
 };
 
 export interface LoadConfigOptions {
@@ -150,6 +153,10 @@ export async function loadConfig(
         DEFAULT_CONFIG.worktree?.enabled ??
         true,
     },
+    syncGlobalHostSkills:
+      projectJson.syncGlobalHostSkills ??
+      globalJson.syncGlobalHostSkills ??
+      DEFAULT_CONFIG.syncGlobalHostSkills,
     repositoryPath,
   };
 }

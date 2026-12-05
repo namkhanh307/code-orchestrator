@@ -3,9 +3,9 @@ import type { SkillRole } from "../skills/loader.js";
 export type ParsedCliCommand =
   | { command: "help"; exitCode: 0 | 1 }
   | { command: "version" }
-  | { command: "setup" }
+  | { command: "setup"; force: boolean; globalHosts: boolean }
   | { command: "init" }
-  | { command: "sync" }
+  | { command: "sync"; force: boolean }
   | { command: "plan"; goal?: string; specPath?: string; headless: boolean }
   | {
       command: "run";
@@ -85,7 +85,19 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   }
 
   if (head === "setup") {
-    return { command: "setup" };
+    let force = false;
+    let globalHosts = false;
+    for (let i = 1; i < argv.length; i++) {
+      const token = argv[i]!;
+      if (token === "--force") {
+        force = true;
+      } else if (token === "--global-hosts") {
+        globalHosts = true;
+      } else {
+        throw new Error(`Unknown flag for setup: ${token}`);
+      }
+    }
+    return { command: "setup", force, globalHosts };
   }
 
   if (head === "init") {
@@ -93,7 +105,16 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   }
 
   if (head === "sync") {
-    return { command: "sync" };
+    let force = false;
+    for (let i = 1; i < argv.length; i++) {
+      const token = argv[i]!;
+      if (token === "--force") {
+        force = true;
+      } else {
+        throw new Error(`Unknown flag for sync: ${token}`);
+      }
+    }
+    return { command: "sync", force };
   }
 
   if (head === "status") {

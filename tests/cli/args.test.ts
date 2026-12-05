@@ -11,9 +11,25 @@ test("parseCliArgs handles setup, init, sync, help, and status commands", () => 
   assert.deepEqual(parseCliArgs(["--version"]), { command: "version" });
   assert.deepEqual(parseCliArgs(["-v"]), { command: "version" });
   assert.deepEqual(parseCliArgs(["version"]), { command: "version" });
-  assert.deepEqual(parseCliArgs(["setup"]), { command: "setup" });
+  assert.deepEqual(parseCliArgs(["setup"]), {
+    command: "setup",
+    force: false,
+    globalHosts: false,
+  });
+  assert.deepEqual(parseCliArgs(["setup", "--force", "--global-hosts"]), {
+    command: "setup",
+    force: true,
+    globalHosts: true,
+  });
   assert.deepEqual(parseCliArgs(["init"]), { command: "init" });
-  assert.deepEqual(parseCliArgs(["sync"]), { command: "sync" });
+  assert.deepEqual(parseCliArgs(["sync"]), {
+    command: "sync",
+    force: false,
+  });
+  assert.deepEqual(parseCliArgs(["sync", "--force"]), {
+    command: "sync",
+    force: true,
+  });
   assert.deepEqual(parseCliArgs(["status"]), {
     command: "status",
     runId: undefined,
@@ -144,6 +160,8 @@ test("parseCliArgs rejects invalid combinations, missing arguments, and unknown 
   );
   assert.throws(() => parseCliArgs(["resume"]), /runId/);
   assert.throws(() => parseCliArgs(["run", "--unknown"]), /Unknown flag/);
+  assert.throws(() => parseCliArgs(["setup", "--unknown"]), /Unknown flag for setup/);
+  assert.throws(() => parseCliArgs(["sync", "--global-hosts"]), /Unknown flag for sync/);
 });
 
 test("parseCliArgs handles memory query, learn, and verify commands", () => {

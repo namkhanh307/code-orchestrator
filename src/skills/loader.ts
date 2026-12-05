@@ -16,7 +16,7 @@ const VALID_SKILL_ROLES = new Set<SkillRole>([
   "reviewer",
 ]);
 
-const CONDUCTOR_META_SKILLS = new Set(["conductor"]);
+const CONDUCTOR_META_SKILLS = new Set(["conductor", "plan-task", "run-task"]);
 const DEFAULT_SKILL_DIRS = [".github/skills", ".skills"];
 
 const PLANNING_STOPWORDS = new Set([
@@ -52,6 +52,7 @@ export interface SkillSummary {
   filePath: string;
   audience?: SkillAudience;
   roles?: SkillRole[];
+  disableModelInvocation?: boolean;
 }
 
 export interface LoadedSkill extends SkillSummary {
@@ -93,6 +94,7 @@ export function parseSkillMarkdown(
   let description = "";
   let audience: SkillAudience | undefined;
   let roles: SkillRole[] | undefined;
+  let disableModelInvocation: boolean | undefined;
 
   for (const line of frontmatter.split("\n")) {
     const colonIdx = line.indexOf(":");
@@ -112,6 +114,14 @@ export function parseSkillMarkdown(
         roles = parsedRoles;
       }
     }
+    if (key === "disable-model-invocation") {
+      const normalizedBool = value.toLowerCase();
+      if (normalizedBool === "true") {
+        disableModelInvocation = true;
+      } else if (normalizedBool === "false") {
+        disableModelInvocation = false;
+      }
+    }
   }
 
   return {
@@ -120,6 +130,7 @@ export function parseSkillMarkdown(
     filePath,
     audience,
     roles,
+    ...(disableModelInvocation !== undefined ? { disableModelInvocation } : {}),
     body,
   };
 }
@@ -141,16 +152,20 @@ function parseRolesList(rawValue: string): SkillRole[] {
 }
 
 export function isConductorSkill(
-  skill: Pick<SkillSummary, "name" | "audience">,
+  skill: Pick<SkillSummary, "name" | "audience" | "disableModelInvocation">,
 ): boolean {
   return (
     skill.audience === "conductor" ||
+    skill.disableModelInvocation === true ||
     CONDUCTOR_META_SKILLS.has(skill.name.toLowerCase())
   );
 }
 
 export function isSkillAllowedForRole(
-  skill: Pick<SkillSummary, "name" | "audience" | "roles">,
+  skill: Pick<
+    SkillSummary,
+    "name" | "audience" | "roles" | "disableModelInvocation"
+  >,
   role: SkillRole,
 ): boolean {
   if (role === "conductor") {
@@ -226,6 +241,9 @@ export async function loadSkillIndex(
         filePath: parsed.filePath,
         audience: parsed.audience,
         roles: parsed.roles,
+        ...(parsed.disableModelInvocation !== undefined
+          ? { disableModelInvocation: parsed.disableModelInvocation }
+          : {}),
       });
     }
   }

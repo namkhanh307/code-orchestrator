@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   filterSkillsForRole,
+  isConductorSkill,
   loadSelectedSkills,
   loadSkillIndex,
   parseSkillMarkdown,
@@ -194,6 +195,8 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
       "diagnosing-bugs",
       "domain-modeling",
       "grilling",
+      "plan-task",
+      "run-task",
       "tdd",
       "typescript-strict",
       "writing-for-agents",
@@ -210,7 +213,7 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
       !skill.description.startsWith('"') && !skill.description.endsWith('"'),
       `Unexpected surrounding quotes in description for ${skill.name}`,
     );
-    if (skill.name !== "conductor" && skill.name !== "typescript-strict") {
+    if (!isConductorSkill(skill) && skill.name !== "typescript-strict") {
       assert.ok(
         skill.roles && skill.roles.length > 0,
         `Expected explicit roles frontmatter for ${skill.name}`,
@@ -222,6 +225,8 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(!implementerSkills.includes("conductor"));
+  assert.ok(!implementerSkills.includes("plan-task"));
+  assert.ok(!implementerSkills.includes("run-task"));
   assert.ok(!implementerSkills.includes("code-review"));
   assert.ok(!implementerSkills.includes("grilling"));
   assert.ok(implementerSkills.includes("tdd"));
@@ -231,6 +236,8 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(!reviewerSkills.includes("conductor"));
+  assert.ok(!reviewerSkills.includes("plan-task"));
+  assert.ok(!reviewerSkills.includes("run-task"));
   assert.ok(reviewerSkills.includes("code-review"));
   assert.ok(reviewerSkills.includes("tdd"));
   assert.ok(!reviewerSkills.includes("grilling"));
@@ -239,7 +246,117 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(!plannerSkills.includes("conductor"));
+  assert.ok(!plannerSkills.includes("plan-task"));
+  assert.ok(!plannerSkills.includes("run-task"));
   assert.ok(plannerSkills.includes("grilling"));
   assert.ok(plannerSkills.includes("domain-modeling"));
   assert.ok(!plannerSkills.includes("code-review"));
+
+  const conductorSkills = filterSkillsForRole(allBundled, "conductor").map(
+    (s) => s.name,
+  );
+  assert.ok(conductorSkills.includes("conductor"));
+  assert.ok(conductorSkills.includes("plan-task"));
+  assert.ok(conductorSkills.includes("run-task"));
+});
+
+test("disable-model-invocation: true and plan-task/run-task are conductor-only across index and selection", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-skills-dmi-"));
+  const globalSkillsDir = path.join(tempRoot, "empty-global");
+  const projectDir = path.join(tempRoot, "repo");
+
+  try {
+    await fs.mkdir(path.join(projectDir, ".skills", "custom-entry"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(projectDir, ".skills", "custom-entry", "SKILL.md"),
+      "---\nname: custom-entry\ndescription: Manual slash entry\ndisable-model-invocation: true\n---\n\nManual body",
+    );
+
+    await fs.mkdir(path.join(projectDir, ".skills", "plan-task"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(projectDir, ".skills", "plan-task", "SKILL.md"),
+      "---\nname: plan-task\ndescription: Joint 1\n---\n\nPlan body",
+    );
+
+    await fs.mkdir(path.join(projectDir, ".skills", "run-task"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(projectDir, ".skills", "run-task", "SKILL.md"),
+      "---\nname: run-task\ndescription: Joint 2\n---\n\nRun body",
+    );
+
+    await fs.mkdir(path.join(projectDir, ".skills", "worker-skill"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(projectDir, ".skills", "worker-skill", "SKILL.md"),
+      "---\nname: worker-skill\ndescription: Worker guidance\ndisable-model-invocation: false\n---\n\nWorker body",
+    );
+
+    const parsed = parseSkillMarkdown(
+      "---\nname: custom-entry\ndisable-model-invocation: true\n---\nBody",
+      "/tmp/custom-entry/SKILL.md",
+    );
+    assert.equal(parsed.disableModelInvocation, true);
+    assert.equal(isConductorSkill(parsed), true);
+
+    const defaultIndex = await loadSkillIndex(projectDir, globalSkillsDir);
+    assert.deepEqual(
+      defaultIndex.map((s) => s.name),
+      ["worker-skill"],
+    );
+
+    for (const role of ["planner", "implementer", "reviewer"] as const) {
+      const roleIndex = await loadSkillIndex(projectDir, globalSkillsDir, {
+        role,
+      });
+      assert.deepEqual(
+        roleIndex.map((s) => s.name),
+        ["worker-skill"],
+      );
+    }
+
+    const conductorIndex = await loadSkillIndex(projectDir, globalSkillsDir, {
+      role: "conductor",
+    });
+    assert.deepEqual(
+      conductorIndex.map((s) => s.name),
+      ["custom-entry", "plan-task", "run-task", "worker-skill"],
+    );
+
+    const allIncluded = await loadSkillIndex(projectDir, globalSkillsDir, {
+      includeConductorSkills: true,
+    });
+    assert.deepEqual(
+      allIncluded.map((s) => s.name),
+      ["custom-entry", "plan-task", "run-task", "worker-skill"],
+    );
+
+    const workerSelected = await loadSelectedSkills(
+      ["custom-entry", "plan-task", "run-task", "worker-skill"],
+      allIncluded,
+      { role: "implementer" },
+    );
+    assert.deepEqual(
+      workerSelected.map((s) => s.name),
+      ["worker-skill"],
+    );
+
+    const conductorSelected = await loadSelectedSkills(
+      ["custom-entry", "plan-task", "run-task"],
+      allIncluded,
+      { role: "conductor" },
+    );
+    assert.deepEqual(
+      conductorSelected.map((s) => s.name),
+      ["custom-entry", "plan-task", "run-task"],
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
 });

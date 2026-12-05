@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import util from "node:util";
 
 import { parseCliArgs } from "./cli/args.js";
 import { initProject } from "./cli/init.js";
@@ -25,9 +26,11 @@ import {
   getWorkflowStatus,
   resumeWorkflow,
   runApprovedPlanWorkflow,
+  runInvestigation,
   runPlanCommand,
   runPlanCommandHeadless,
   runWorkflow,
+  type RunInvestigationResult,
 } from "./orchestrator.js";
 import {
   createTerminalPromptIO,
@@ -44,6 +47,7 @@ Usage:
   code-orchestrator setup [--force] [--global-hosts] Initialize ~/.code-orchestrator/ home
   code-orchestrator init                             Initialize current project (.skills, .code-orchestrator, AGENTS.md)
   code-orchestrator sync [--force]                   Sync updated skills & hooks from ~/.code-orchestrator/
+  code-orchestrator investigate "<question>" [options] Read-only codebase investigation (--path, --symbol, --json, --save-spec)
   code-orchestrator plan "<goal>" [--headless]       Interactively clarify and create an execution plan
   code-orchestrator plan --spec <file.md> [--headless] Compile a Markdown spec into an execution plan
   code-orchestrator run "<task>" [--step-approval]   Run the coding orchestrator workflow
@@ -65,7 +69,9 @@ export interface CliDependencies {
   initProject?: typeof initProject;
   syncProject?: typeof syncProject;
   runPlanCommandHeadless?: typeof runPlanCommandHeadless;
+  runInvestigation?: typeof runInvestigation;
   log?: (text: string) => void;
+  errorLog?: (text: string) => void;
 }
 
 export async function runCli(
@@ -76,7 +82,9 @@ export async function runCli(
   const runInit = deps.initProject ?? initProject;
   const runSync = deps.syncProject ?? syncProject;
   const runHeadless = deps.runPlanCommandHeadless ?? runPlanCommandHeadless;
+  const investigate = deps.runInvestigation ?? runInvestigation;
   const log = deps.log ?? ((text: string) => console.log(text));
+  const errorLog = deps.errorLog ?? ((text: string) => console.error(text));
 
   const parsed = parseCliArgs(argv);
 
@@ -284,6 +292,36 @@ export async function runCli(
     return 0;
   }
 
+  if (parsed.command === "investigate") {
+    const invokeInvestigate = () =>
+      investigate({
+        question: parsed.question,
+        paths: parsed.paths.length > 0 ? parsed.paths : undefined,
+        symbols: parsed.symbols.length > 0 ? parsed.symbols : undefined,
+        saveSpecPath: parsed.saveSpecPath,
+      });
+
+    const result = parsed.json
+      ? await withConsoleStdoutToStderr(invokeInvestigate, errorLog)
+      : await invokeInvestigate();
+    if (parsed.json) {
+      log(
+        JSON.stringify(
+          {
+            ...result.report,
+            savedSpecPath: result.savedSpecPath,
+          },
+          null,
+          2,
+        ),
+      );
+      return 0;
+    }
+
+    log(formatInvestigationReport(result));
+    return 0;
+  }
+
   if (parsed.command === "plan") {
     if (parsed.headless) {
       const result = await runHeadless({
@@ -429,6 +467,72 @@ export async function runCli(
   }
 
   return 0;
+}
+
+async function withConsoleStdoutToStderr<T>(
+  fn: () => Promise<T>,
+  writeStderr: (text: string) => void,
+): Promise<T> {
+  const originalLog = console.log;
+  const originalInfo = console.info;
+  const originalDebug = console.debug;
+  const originalWarn = console.warn;
+  const forwardToStderr = (...args: unknown[]) => {
+    writeStderr(util.format(...args));
+  };
+  console.log = forwardToStderr;
+  console.info = forwardToStderr;
+  console.debug = forwardToStderr;
+  console.warn = forwardToStderr;
+  try {
+    return await fn();
+  } finally {
+    console.log = originalLog;
+    console.info = originalInfo;
+    console.debug = originalDebug;
+    console.warn = originalWarn;
+  }
+}
+
+function formatInvestigationReport(result: RunInvestigationResult): string {
+  const { report, savedSpecPath } = result;
+  const lines: string[] = [
+    `Question: ${report.question}`,
+    "",
+    `Answer: ${report.answer}`,
+    `Confidence: ${report.confidence}`,
+    "",
+    "Evidence:",
+    ...report.evidence.map((item) => {
+      const location =
+        [item.file, item.lines].filter(Boolean).join(":") || "(unknown)";
+      const symbol = item.symbol ? ` (${item.symbol})` : "";
+      return `  - ${location}${symbol}: ${item.observation}`;
+    }),
+    "",
+    "Execution Trace:",
+    ...(report.executionTrace.length > 0
+      ? report.executionTrace.map((step) => `  - ${step}`)
+      : ["  - (none)"]),
+    "",
+    "Risks / Blast Radius:",
+    ...(report.risksAndBlastRadius.length > 0
+      ? report.risksAndBlastRadius.map((risk) => `  - ${risk}`)
+      : ["  - (none)"]),
+    "",
+    "Open Questions:",
+    ...(report.openQuestions.length > 0
+      ? report.openQuestions.map((item) => `  - ${item}`)
+      : ["  - (none)"]),
+    "",
+    `Recommended Next Step: ${report.recommendedNextStep}`,
+  ];
+
+  if (savedSpecPath) {
+    lines.push(`Saved Spec: ${savedSpecPath}`);
+  }
+
+  return lines.join("\n");
 }
 
 function printStepExecutionSummary(result: StepExecutionResult): void {

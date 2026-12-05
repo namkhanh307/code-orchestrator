@@ -188,3 +188,66 @@ test("getHeadCommit, getCurrentBranch, getBranchDiff, and resetWorktreeUncommitt
     await fs.rm(repoDir, { recursive: true, force: true });
   }
 });
+
+test("getWorktreeDiff and getBranchDiff scope diffs to specified paths without marking unrelated untracked files", async () => {
+  const repoDir = await initTempGitRepo();
+
+  try {
+    const baseCommit = await getHeadCommit(repoDir);
+
+    await fs.mkdir(path.join(repoDir, "src"), { recursive: true });
+    await fs.mkdir(path.join(repoDir, "docs"), { recursive: true });
+    await fs.mkdir(path.join(repoDir, ".code-orchestrator", "specs"), {
+      recursive: true,
+    });
+
+    await fs.writeFile(
+      path.join(repoDir, "src", "target.ts"),
+      "export const target = 1;\n",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(repoDir, "docs", "huge.md"),
+      "unrelated huge doc\n".repeat(100),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(repoDir, ".code-orchestrator", "specs", "draft.md"),
+      "# Draft Spec\n",
+      "utf8",
+    );
+
+    const worktreeDiff = await getWorktreeDiff(repoDir, 60_000, [
+      "src/target.ts",
+    ]);
+    assert.match(worktreeDiff.stat, /src\/target\.ts/);
+    assert.match(worktreeDiff.diff, /export const target = 1;/);
+    assert.doesNotMatch(worktreeDiff.stat, /docs\/huge\.md/);
+    assert.doesNotMatch(worktreeDiff.diff, /unrelated huge doc/);
+    assert.doesNotMatch(worktreeDiff.stat, /draft\.md/);
+    assert.doesNotMatch(worktreeDiff.diff, /Draft Spec/);
+
+    const statusRes = await execFileAsync(
+      "git",
+      ["status", "--porcelain", "-uall"],
+      { cwd: repoDir },
+    );
+    assert.match(statusRes.stdout, /\?\?\s+docs\/huge\.md/);
+    assert.match(
+      statusRes.stdout,
+      /\?\?\s+\.code-orchestrator\/specs\/draft\.md/,
+    );
+
+    const branchDiff = await getBranchDiff(repoDir, baseCommit, 60_000, [
+      "src/target.ts",
+    ]);
+    assert.match(branchDiff.stat, /src\/target\.ts/);
+    assert.match(branchDiff.diff, /export const target = 1;/);
+    assert.doesNotMatch(branchDiff.stat, /docs\/huge\.md/);
+    assert.doesNotMatch(branchDiff.diff, /unrelated huge doc/);
+    assert.doesNotMatch(branchDiff.stat, /draft\.md/);
+    assert.doesNotMatch(branchDiff.diff, /Draft Spec/);
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true });
+  }
+});

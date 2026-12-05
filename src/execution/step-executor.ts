@@ -415,6 +415,11 @@ async function driveExecutionLoop(input: {
         };
       }
 
+      const stepDiffPaths =
+        step.ownedPaths && step.ownedPaths.length > 0
+          ? step.ownedPaths
+          : undefined;
+
       try {
         await applyChanges(runState.worktreePath, lastImplementation, {
           ownedPaths: step.ownedPaths,
@@ -426,7 +431,11 @@ async function driveExecutionLoop(input: {
           stepRecord.reassessmentRequired = true;
         }
         await saveRunState(config.repositoryPath, runState);
-        const currentDiff = await getWorktreeDiff(runState.worktreePath);
+        const currentDiff = await getWorktreeDiff(
+          runState.worktreePath,
+          undefined,
+          stepDiffPaths,
+        );
         const isScopeError = error instanceof ScopeViolationError;
         repairContext = {
           attempt: attempt + 1,
@@ -443,7 +452,11 @@ async function driveExecutionLoop(input: {
         stepVerifyCommands,
         { env: verifyEnv },
       );
-      const stepDiff = await getWorktreeDiff(runState.worktreePath);
+      const stepDiff = await getWorktreeDiff(
+        runState.worktreePath,
+        undefined,
+        stepDiffPaths,
+      );
 
       if (!lastVerification.allPassed) {
         const failed = lastVerification.results.find((r) => !r.passed);
@@ -647,9 +660,20 @@ async function runFinalBranchReview(input: {
     ? formatMemoryForPrompt(branchMemoryResult)
     : "";
 
+  const allStepsHaveOwnedPaths =
+    plan.steps.length > 0 &&
+    plan.steps.every((s) => s.ownedPaths && s.ownedPaths.length > 0);
+  const unionOwnedPaths = allStepsHaveOwnedPaths
+    ? [...new Set(plan.steps.flatMap((s) => s.ownedPaths ?? []))]
+    : undefined;
+  const branchDiffPaths =
+    (runState.worktreeEnabled ?? true) ? undefined : unionOwnedPaths;
+
   const initialBranchDiff = await getBranchDiff(
     runState.worktreePath,
     runState.baseCommit,
+    undefined,
+    branchDiffPaths,
   );
   const initialFinalReview = enforceReviewDoDGate(
     await reviewBranch(providers.reviewer, {
@@ -684,13 +708,6 @@ async function runFinalBranchReview(input: {
       lastReview: initialFinalReview,
     };
   }
-
-  const allStepsHaveOwnedPaths =
-    plan.steps.length > 0 &&
-    plan.steps.every((s) => s.ownedPaths && s.ownedPaths.length > 0);
-  const unionOwnedPaths = allStepsHaveOwnedPaths
-    ? Array.from(new Set(plan.steps.flatMap((s) => s.ownedPaths ?? [])))
-    : undefined;
 
   let repairContext: RepairContext = {
     attempt: 1,
@@ -760,6 +777,8 @@ async function runFinalBranchReview(input: {
       const currentDiff = await getBranchDiff(
         runState.worktreePath,
         runState.baseCommit,
+        undefined,
+        branchDiffPaths,
       );
       repairContext = {
         attempt: attempt + 1,
@@ -779,6 +798,8 @@ async function runFinalBranchReview(input: {
     const combinedDiff = await getBranchDiff(
       runState.worktreePath,
       runState.baseCommit,
+      undefined,
+      branchDiffPaths,
     );
 
     if (!lastVerification.allPassed) {

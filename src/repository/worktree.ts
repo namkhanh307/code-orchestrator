@@ -13,6 +13,7 @@ const WORKTREE_DIFF_EXCLUDED_PATHSPECS = [
   ":!.code-orchestrator/plans",
   ":!.code-orchestrator/runs",
   ":!.code-orchestrator/memory",
+  ":!.code-orchestrator/specs",
 ];
 
 function isExcludedOrchestratorDiffPath(repoRelativePath: string): boolean {
@@ -25,8 +26,34 @@ function isExcludedOrchestratorDiffPath(repoRelativePath: string): boolean {
     norm === ".code-orchestrator/runs" ||
     norm.startsWith(".code-orchestrator/runs/") ||
     norm === ".code-orchestrator/memory" ||
-    norm.startsWith(".code-orchestrator/memory/")
+    norm.startsWith(".code-orchestrator/memory/") ||
+    norm === ".code-orchestrator/specs" ||
+    norm.startsWith(".code-orchestrator/specs/")
   );
+}
+
+function normalizeDiffPaths(paths?: string[]): string[] {
+  if (!paths || paths.length === 0) {
+    return [];
+  }
+  const normalized = paths
+    .map((p) =>
+      p
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^(?:\.\/)+/, "")
+        .replace(/\/+$/, ""),
+    )
+    .filter((p) => p.length > 0 && p !== ".");
+  return [...new Set(normalized)];
+}
+
+function matchesScopedPaths(
+  repoRelativePath: string,
+  scopedPaths: string[],
+): boolean {
+  const norm = repoRelativePath.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+  return scopedPaths.some((p) => norm === p || norm.startsWith(`${p}/`));
 }
 
 export interface WorktreeHandle {
@@ -129,7 +156,10 @@ async function getDiffAgainstTarget(
   worktreePath: string,
   baseRef: string | undefined,
   maxChars: number,
+  scopedPaths?: string[],
 ): Promise<WorktreeDiff> {
+  const normalizedScope = normalizeDiffPaths(scopedPaths);
+
   // Intent-to-add non-ignored, non-orchestrator-metadata untracked files so git diff includes them
   const untrackedRes = await execFileAsync(
     "git",
@@ -139,7 +169,13 @@ async function getDiffAgainstTarget(
   const untrackedToMark = untrackedRes.stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !isExcludedOrchestratorDiffPath(line));
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !isExcludedOrchestratorDiffPath(line) &&
+        (normalizedScope.length === 0 ||
+          matchesScopedPaths(line, normalizedScope)),
+    );
 
   if (untrackedToMark.length > 0) {
     await execFileAsync("git", ["add", "-N", "--", ...untrackedToMark], {
@@ -147,12 +183,17 @@ async function getDiffAgainstTarget(
     });
   }
 
+  const pathspecs =
+    normalizedScope.length > 0
+      ? [...normalizedScope, ...WORKTREE_DIFF_EXCLUDED_PATHSPECS]
+      : [".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS];
+
   const statArgs = baseRef
-    ? ["diff", "--stat", baseRef, "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS]
-    : ["diff", "--stat", "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS];
+    ? ["diff", "--stat", baseRef, "--", ...pathspecs]
+    : ["diff", "--stat", "--", ...pathspecs];
   const diffArgs = baseRef
-    ? ["diff", baseRef, "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS]
-    : ["diff", "--", ".", ...WORKTREE_DIFF_EXCLUDED_PATHSPECS];
+    ? ["diff", baseRef, "--", ...pathspecs]
+    : ["diff", "--", ...pathspecs];
 
   const [statRes, diffRes] = await Promise.all([
     execFileAsync("git", statArgs, { cwd: worktreePath }),
@@ -178,16 +219,18 @@ async function getDiffAgainstTarget(
 export async function getWorktreeDiff(
   worktreePath: string,
   maxChars = 60_000,
+  paths?: string[],
 ): Promise<WorktreeDiff> {
-  return getDiffAgainstTarget(worktreePath, undefined, maxChars);
+  return getDiffAgainstTarget(worktreePath, undefined, maxChars, paths);
 }
 
 export async function getBranchDiff(
   worktreePath: string,
   baseCommit: string,
   maxChars = 60_000,
+  paths?: string[],
 ): Promise<WorktreeDiff> {
-  return getDiffAgainstTarget(worktreePath, baseCommit, maxChars);
+  return getDiffAgainstTarget(worktreePath, baseCommit, maxChars, paths);
 }
 
 export async function resetWorktreeUncommitted(

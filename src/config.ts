@@ -11,6 +11,7 @@ const RoleConfigSchema = z.object({
   model: z.string().min(1),
   effort: EffortSchema.default("medium"),
   retryEffort: EffortSchema.optional(),
+  timeoutMs: z.number().int().positive().optional(),
 });
 
 const PartialRoleConfigSchema = RoleConfigSchema.partial();
@@ -21,6 +22,7 @@ const ConfigFileSchema = z.object({
       planner: PartialRoleConfigSchema.optional(),
       implementer: PartialRoleConfigSchema.optional(),
       reviewer: PartialRoleConfigSchema.optional(),
+      investigator: PartialRoleConfigSchema.optional(),
     })
     .optional(),
   verifyCommands: z.array(z.string()).optional(),
@@ -44,6 +46,7 @@ export interface OrchestratorConfig {
     planner: RoleConfig;
     implementer: RoleConfig;
     reviewer: RoleConfig;
+    investigator?: Partial<RoleConfig>;
   };
   verifyCommands: string[];
   maxRetries: number;
@@ -92,6 +95,19 @@ export interface LoadConfigOptions {
   projectRoot?: string;
 }
 
+/**
+ * Resolves the effective investigator role configuration by merging any
+ * configured `roles.investigator` overrides on top of `roles.planner`.
+ */
+export function resolveInvestigatorRoleConfig(
+  config: Pick<OrchestratorConfig, "roles">,
+): RoleConfig {
+  return {
+    ...config.roles.planner,
+    ...config.roles.investigator,
+  };
+}
+
 export async function loadConfig(
   options: LoadConfigOptions = {},
 ): Promise<OrchestratorConfig> {
@@ -107,6 +123,13 @@ export async function loadConfig(
 
   const globalJson = await readOptionalConfigFile(globalConfigPath);
   const projectJson = await readOptionalConfigFile(projectConfigPath);
+  const mergedInvestigator =
+    globalJson.roles?.investigator || projectJson.roles?.investigator
+      ? {
+          ...globalJson.roles?.investigator,
+          ...projectJson.roles?.investigator,
+        }
+      : undefined;
 
   return {
     roles: {
@@ -125,6 +148,7 @@ export async function loadConfig(
         ...globalJson.roles?.reviewer,
         ...projectJson.roles?.reviewer,
       },
+      ...(mergedInvestigator ? { investigator: mergedInvestigator } : {}),
     },
     verifyCommands:
       projectJson.verifyCommands ??

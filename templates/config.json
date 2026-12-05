@@ -18,7 +18,7 @@
     }
   },
   "worktree": {
-    "enabled": true
+    "enabled": false
   },
   "verifyCommands": ["npm run typecheck"],
   "maxRetries": 3,

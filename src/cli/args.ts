@@ -68,6 +68,14 @@ export type ParsedCliCommand =
       action: "list";
       role?: SkillRole;
       json: boolean;
+    }
+  | {
+      command: "investigate";
+      question: string;
+      paths: string[];
+      symbols: string[];
+      json: boolean;
+      saveSpecPath?: string;
     };
 
 export function parseCliArgs(argv: string[]): ParsedCliCommand {
@@ -143,6 +151,10 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
 
   if (head === "skills") {
     return parseSkillsArgs(argv.slice(1));
+  }
+
+  if (head === "investigate") {
+    return parseInvestigateArgs(argv.slice(1));
   }
 
   if (head === "plan") {
@@ -497,6 +509,48 @@ function parseSkillsArgs(tokens: string[]): ParsedCliCommand {
   }
 
   return { command: "skills", action: "list", role, json };
+}
+
+function parseInvestigateArgs(tokens: string[]): ParsedCliCommand {
+  const paths: string[] = [];
+  const symbols: string[] = [];
+  let json = false;
+  let saveSpecPath: string | undefined;
+  const questionParts: string[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === "--path") {
+      paths.push(takeFlagValue(tokens, i, "--path"));
+      i++;
+    } else if (token === "--symbol") {
+      symbols.push(takeFlagValue(tokens, i, "--symbol"));
+      i++;
+    } else if (token === "--json") {
+      json = true;
+    } else if (token === "--save-spec") {
+      saveSpecPath = takeFlagValue(tokens, i, "--save-spec");
+      i++;
+    } else if (token.startsWith("--")) {
+      throw new Error(`Unknown flag for investigate: ${token}`);
+    } else {
+      questionParts.push(token);
+    }
+  }
+
+  const question = questionParts.join(" ").trim();
+  if (!question) {
+    throw new Error('Provide a "<question>" for `investigate`.');
+  }
+
+  return {
+    command: "investigate",
+    question,
+    paths,
+    symbols,
+    json,
+    saveSpecPath,
+  };
 }
 
 function takeNonNegativeInt(

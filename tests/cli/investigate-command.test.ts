@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+import { parseCliArgs } from "../../src/cli/args.js";
+import { ensureGlobalHome } from "../../src/cli/setup.js";
+import type { OrchestratorConfig } from "../../src/config.js";
+import { runCli } from "../../src/index.js";
+import { runInvestigation } from "../../src/orchestrator.js";
+import type { ModelProvider } from "../../src/providers/provider.js";
+import type { InvestigationReport } from "../../src/schemas/investigation.js";
+
+function makeSampleReport(
+  overrides: Partial<InvestigationReport> = {},
+): InvestigationReport {
+  return {
+    question: "How does auth work?",
+    answer: "CLI providers use local auth without API keys.",
+    confidence: "high",
+    evidence: [
+      {
+        file: "src/sample.ts",
+        symbol: "greet",
+        lines: "1-3",
+        observation: "Returns greeting string.",
+      },
+    ],
+    executionTrace: ["src/sample.ts:greet"],
+    risksAndBlastRadius: [],
+    openQuestions: [],
+    recommendedNextStep: "none",
+    ...overrides,
+  };
+}
+
+function makeTestConfig(repoRoot: string): OrchestratorConfig {
+  return {
+    roles: {
+      planner: {
+        provider: "agy",
+        model: "gemini-4-hydrogen",
+        effort: "high",
+      },
+      implementer: {
+        provider: "agy",
+        model: "gemini-4-hydrogen",
+        effort: "medium",
+      },
+      reviewer: {
+        provider: "agy",
+        model: "gemini-4-hydrogen",
+        effort: "medium",
+      },
+    },
+    verifyCommands: ["npm run typecheck"],
+    maxRetries: 3,
+    maxContextCharacters: 50_000,
+    repositoryPath: repoRoot,
+  };
+}
+
+describe("investigate CLI command", () => {
+  it("parses investigate with repeatable --path/--symbol, --json, and --save-spec", () => {
+    const parsed = parseCliArgs([
+      "investigate",
+      "How",
+      "does",
+      "runWorkflow",
+      "work?",
+      "--path",
+      "src/orchestrator.ts",
+      "--path",
+      "src/index.ts",
+      "--symbol",
+      "runWorkflow",
+      "--symbol",
+      "createPlan",
+      "--json",
+      "--save-spec",
+      "docs/fix-spec.md",
+    ]);
+
+    assert.deepEqual(parsed, {
+      command: "investigate",
+      question: "How does runWorkflow work?",
+      paths: ["src/orchestrator.ts", "src/index.ts"],
+      symbols: ["runWorkflow", "createPlan"],
+      json: true,
+      saveSpecPath: "docs/fix-spec.md",
+    });
+  });
+
+  it("rejects investigate without a question or with an unknown flag", () => {
+    assert.throws(
+      () => parseCliArgs(["investigate", "--json"]),
+      /Provide a "<question>" for `investigate`/,
+    );
+    assert.throws(
+      () => parseCliArgs(["investigate", "Why?", "--bogus"]),
+      /Unknown flag for investigate: --bogus/,
+    );
+  });
+
+  it("emits clean parseable JSON to stdout and redirects console logs to stderr under --json", async () => {
+    const report = makeSampleReport();
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+
+    const exitCode = await runCli(
+      ["investigate", "How does auth work?", "--json"],
+      {
+        runInvestigation: async () => {
+          console.log("diagnostic stdout noise");
+          console.warn("diagnostic warning");
+          return { report };
+        },
+        log: (text) => stdout.push(text),
+        errorLog: (text) => stderr.push(text),
+      },
+    );
+
+    assert.equal(exitCode, 0);
+    assert.equal(stdout.length, 1);
+    const parsed = JSON.parse(stdout[0]!) as InvestigationReport;
+    assert.deepEqual(parsed, report);
+    assert.deepEqual(stderr, ["diagnostic stdout noise", "diagnostic warning"]);
+  });
+
+  it("stays read-only with no worktree or run artifacts and writes --save-spec only when passed", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "investigate-cmd-"));
+    try {
+      await fs.mkdir(path.join(tmpDir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, "src", "sample.ts"),
+        "export function greet(): string { return 'hi'; }\n",
+        "utf8",
+      );
+
+      const report = makeSampleReport({
+        recommendedNextStep: "plan_fix",
+        suggestedSpecMarkdown: "# Fix Spec\n\nUpdate greet return value.",
+      });
+      const mockProvider = {
+        generateStructured: async () => ({
+          output: report,
+          rawText: JSON.stringify(report),
+        }),
+      } as unknown as ModelProvider;
+
+      const readOnlyResult = await runInvestigation({
+        repoRoot: tmpDir,
+        question: "How does src/sample.ts work?",
+        paths: ["src/sample.ts"],
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+
+      assert.equal(readOnlyResult.savedSpecPath, undefined);
+      await assert.rejects(
+        () => fs.access(path.join(tmpDir, ".worktrees")),
+        { code: "ENOENT" },
+      );
+      await assert.rejects(
+        () => fs.access(path.join(tmpDir, ".code-orchestrator", "runs")),
+        { code: "ENOENT" },
+      );
+      await assert.rejects(
+        () => fs.access(path.join(tmpDir, "specs")),
+        { code: "ENOENT" },
+      );
+      assert.equal(
+        await fs.readFile(path.join(tmpDir, "src", "sample.ts"), "utf8"),
+        "export function greet(): string { return 'hi'; }\n",
+      );
+
+      const withSpecResult = await runInvestigation({
+        repoRoot: tmpDir,
+        question: "How does src/sample.ts work?",
+        paths: ["src/sample.ts"],
+        saveSpecPath: "specs/investigation-spec.md",
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+
+      const expectedSpecPath = path.join(
+        tmpDir,
+        "specs",
+        "investigation-spec.md",
+      );
+      assert.equal(withSpecResult.savedSpecPath, expectedSpecPath);
+      const specContent = await fs.readFile(expectedSpecPath, "utf8");
+      assert.equal(specContent, "# Fix Spec\n\nUpdate greet return value.\n");
+      await assert.rejects(
+        () => fs.access(path.join(tmpDir, ".worktrees")),
+        { code: "ENOENT" },
+      );
+      await assert.rejects(
+        () => fs.access(path.join(tmpDir, ".code-orchestrator", "runs")),
+        { code: "ENOENT" },
+      );
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("syncs the investigate skill into global host skill directories", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "investigate-sync-"));
+    const tmpHome = path.join(tmpRoot, "home");
+    const tmpHostSkills = path.join(tmpRoot, "host-skills");
+    try {
+      const result = await ensureGlobalHome({
+        homeDir: tmpHome,
+        hostSkillDirs: [tmpHostSkills],
+        syncGlobalHostSkills: true,
+      });
+
+      assert.ok(result.syncedHostSkillDirs.includes(path.resolve(tmpHostSkills)));
+      const investigateSkill = await fs.readFile(
+        path.join(tmpHostSkills, "investigate", "SKILL.md"),
+        "utf8",
+      );
+      assert.match(investigateSkill, /investigate/i);
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

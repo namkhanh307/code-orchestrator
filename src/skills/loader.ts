@@ -16,7 +16,12 @@ const VALID_SKILL_ROLES = new Set<SkillRole>([
   "reviewer",
 ]);
 
-const CONDUCTOR_META_SKILLS = new Set(["conductor", "plan-task", "run-task"]);
+const CONDUCTOR_META_SKILLS = new Set([
+  "conductor",
+  "investigate",
+  "plan-task",
+  "run-task",
+]);
 const DEFAULT_SKILL_DIRS = [".github/skills", ".skills"];
 
 const PLANNING_STOPWORDS = new Set([

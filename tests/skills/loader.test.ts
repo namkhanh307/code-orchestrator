@@ -195,6 +195,7 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
       "diagnosing-bugs",
       "domain-modeling",
       "grilling",
+      "investigate",
       "plan-task",
       "run-task",
       "tdd",
@@ -225,6 +226,7 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(!implementerSkills.includes("conductor"));
+  assert.ok(!implementerSkills.includes("investigate"));
   assert.ok(!implementerSkills.includes("plan-task"));
   assert.ok(!implementerSkills.includes("run-task"));
   assert.ok(!implementerSkills.includes("code-review"));
@@ -236,6 +238,7 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(!reviewerSkills.includes("conductor"));
+  assert.ok(!reviewerSkills.includes("investigate"));
   assert.ok(!reviewerSkills.includes("plan-task"));
   assert.ok(!reviewerSkills.includes("run-task"));
   assert.ok(reviewerSkills.includes("code-review"));
@@ -246,6 +249,7 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(!plannerSkills.includes("conductor"));
+  assert.ok(!plannerSkills.includes("investigate"));
   assert.ok(!plannerSkills.includes("plan-task"));
   assert.ok(!plannerSkills.includes("run-task"));
   assert.ok(plannerSkills.includes("grilling"));
@@ -256,6 +260,7 @@ test("bundled templates/skills parse cleanly with valid role filters", async () 
     (s) => s.name,
   );
   assert.ok(conductorSkills.includes("conductor"));
+  assert.ok(conductorSkills.includes("investigate"));
   assert.ok(conductorSkills.includes("plan-task"));
   assert.ok(conductorSkills.includes("run-task"));
 });

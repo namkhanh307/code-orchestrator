@@ -1,18 +1,35 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 
-import { loadConfig, type OrchestratorConfig } from "./config.js";
+import {
+  loadConfig,
+  resolveInvestigatorRoleConfig,
+  type OrchestratorConfig,
+} from "./config.js";
 import { ensureGlobalHome } from "./cli/setup.js";
 import { createProviderForRole } from "./providers/factory.js";
 import type { ModelProvider } from "./providers/provider.js";
+import { investigateQuestion } from "./agents/investigator.js";
 import { createPlan } from "./agents/planner.js";
-import { collectRepositoryContext } from "./repository/context.js";
+import {
+  collectRepositoryContext,
+  collectScopedRepositoryContext,
+} from "./repository/context.js";
+import {
+  collectStepSymbolEdgeContext,
+  type GarfRunner,
+} from "./repository/symbol-context.js";
 import type { VerificationSummary } from "./repository/verify.js";
 import {
   loadSelectedSkills,
   loadSkillIndex,
   selectSkillsForPlanning,
 } from "./skills/loader.js";
-import { formatMemoryForPrompt, queryMemory } from "./memory/store.js";
+import {
+  formatMemoryForPrompt,
+  queryMemory,
+  queryMemoryForPaths,
+} from "./memory/store.js";
 import {
   createPlanArtifact,
   orderPlanSteps,
@@ -36,12 +53,29 @@ import {
   type StepExecutionResult,
   type StepExecutorProviders,
 } from "./execution/step-executor.js";
+import type { InvestigationReport } from "./schemas/investigation.js";
 import type { CodeReview } from "./schemas/review.js";
 import type { ImplementationResult } from "./schemas/implementation.js";
 import type { TaskPlan } from "./schemas/plan.js";
 import type { RunState } from "./schemas/run-state.js";
 
 export { MAX_RECURSION_DEPTH, RECURSION_DEPTH_ENV };
+
+export interface RunInvestigationOptions {
+  repoRoot?: string;
+  question: string;
+  paths?: string[];
+  symbols?: string[];
+  saveSpecPath?: string;
+  config?: OrchestratorConfig;
+  provider?: ModelProvider;
+  garfRunner?: GarfRunner;
+}
+
+export interface RunInvestigationResult {
+  report: InvestigationReport;
+  savedSpecPath?: string;
+}
 
 export interface WorkflowResult {
   task: string;
@@ -221,6 +255,99 @@ export async function resumeWorkflow(
   });
 }
 
+export async function runInvestigation(
+  options: RunInvestigationOptions,
+): Promise<RunInvestigationResult> {
+  const config =
+    options.config ?? (await loadConfig({ projectRoot: options.repoRoot }));
+  const repoRoot = path.resolve(options.repoRoot ?? config.repositoryPath);
+  const investigatorRole = resolveInvestigatorRoleConfig(config);
+  const provider = options.provider ?? createProviderForRole(investigatorRole);
+
+  const targetPaths = options.paths ?? [];
+  const targetSymbols = options.symbols ?? [];
+  const focusPaths = Array.from(
+    new Set([...targetPaths, ...extractPathHintsFromQuestion(options.question)]),
+  );
+  const hasPathsOrSymbols = targetPaths.length > 0 || targetSymbols.length > 0;
+
+  const [repositoryContext, symbolContext, memoryResult, skillIndex] =
+    await Promise.all([
+      collectScopedRepositoryContext(repoRoot, {
+        maxCharacters: config.maxContextCharacters,
+        focusPaths,
+      }),
+      hasPathsOrSymbols
+        ? collectStepSymbolEdgeContext(repoRoot, {
+            targetPaths,
+            symbols: targetSymbols.length > 0 ? targetSymbols : undefined,
+            runner: options.garfRunner,
+          }).catch(() => "")
+        : Promise.resolve(""),
+      queryMemoryForPaths(repoRoot, {
+        topics: [options.question],
+        paths: targetPaths.length > 0 ? targetPaths : undefined,
+      }).catch(() => undefined),
+      loadSkillIndex(repoRoot, undefined, {
+        skillDirs: config.skillDirs,
+      }).catch(() => []),
+    ]);
+
+  const memoryContext = memoryResult ? formatMemoryForPrompt(memoryResult) : "";
+
+  const diagnosticSkillNames: string[] = [];
+  if (skillIndex.some((skill) => skill.name === "diagnosing-bugs")) {
+    diagnosticSkillNames.push("diagnosing-bugs");
+  }
+  for (const matched of selectSkillsForPlanning(
+    options.question,
+    undefined,
+    skillIndex,
+    3,
+  )) {
+    if (!diagnosticSkillNames.includes(matched.name)) {
+      diagnosticSkillNames.push(matched.name);
+    }
+  }
+
+  const activeSkills =
+    diagnosticSkillNames.length > 0
+      ? await loadSelectedSkills(
+          diagnosticSkillNames.slice(0, 3),
+          skillIndex,
+          { role: "planner", maxTotalChars: 12_000 },
+        )
+      : [];
+
+  const report = await investigateQuestion({
+    provider,
+    question: options.question,
+    repositoryContext,
+    symbolContext: symbolContext || undefined,
+    memoryContext: memoryContext || undefined,
+    skillsContext: activeSkills.length > 0 ? activeSkills : undefined,
+    effort: investigatorRole.effort,
+    timeoutMs: investigatorRole.timeoutMs,
+  });
+
+  let savedSpecPath: string | undefined;
+  if (
+    options.saveSpecPath !== undefined &&
+    options.saveSpecPath.trim() !== ""
+  ) {
+    savedSpecPath = path.isAbsolute(options.saveSpecPath)
+      ? options.saveSpecPath
+      : path.resolve(repoRoot, options.saveSpecPath);
+    const markdown = report.suggestedSpecMarkdown?.trim()
+      ? `${report.suggestedSpecMarkdown.trim()}\n`
+      : formatInvestigationReportMarkdown(report);
+    await fs.mkdir(path.dirname(savedSpecPath), { recursive: true });
+    await fs.writeFile(savedSpecPath, markdown, "utf8");
+  }
+
+  return { report, savedSpecPath };
+}
+
 export async function getWorkflowStatus(
   runId?: string,
 ): Promise<{ runs: RunState[] }> {
@@ -273,4 +400,53 @@ function toWorkflowResult(
     exitCode: execResult.exitCode,
     runState: execResult.runState,
   };
+}
+
+function extractPathHintsFromQuestion(question: string): string[] {
+  const matches = question.match(/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+/g);
+  if (!matches) {
+    return [];
+  }
+  return Array.from(new Set(matches.map((item) => item.replace(/[.,:;!?)]+$/, ""))));
+}
+
+function formatInvestigationReportMarkdown(report: InvestigationReport): string {
+  const lines: string[] = [
+    `# Investigation: ${report.question}`,
+    "",
+    "## Answer",
+    report.answer,
+    "",
+    `- **Confidence:** ${report.confidence}`,
+    `- **Recommended Next Step:** ${report.recommendedNextStep}`,
+    "",
+    "## Evidence",
+    ...report.evidence.map((item) => {
+      const location = [item.file, item.lines].filter(Boolean).join(":");
+      const symbol = item.symbol ? ` (${item.symbol})` : "";
+      return `- \`${location}\`${symbol}: ${item.observation}`;
+    }),
+  ];
+
+  if (report.executionTrace.length > 0) {
+    lines.push("", "## Execution Trace", ...report.executionTrace.map((step) => `- ${step}`));
+  }
+
+  if (report.risksAndBlastRadius.length > 0) {
+    lines.push(
+      "",
+      "## Risks and Blast Radius",
+      ...report.risksAndBlastRadius.map((risk) => `- ${risk}`),
+    );
+  }
+
+  if (report.openQuestions.length > 0) {
+    lines.push(
+      "",
+      "## Open Questions",
+      ...report.openQuestions.map((item) => `- ${item}`),
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
 }

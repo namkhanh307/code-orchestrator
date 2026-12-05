@@ -13,7 +13,7 @@ import {
   getGlobalSkillsDir,
 } from "./paths.js";
 
-const HOST_SKILL_NAMES = ["plan-task", "run-task"] as const;
+const HOST_SKILL_NAMES = ["investigate", "plan-task", "run-task"] as const;
 
 export interface SetupOptions {
   homeDir?: string;

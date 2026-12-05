@@ -8,7 +8,11 @@ import {
 import { formatMemoryForPrompt, queryMemory } from "../memory/store.js";
 import type { ModelProvider } from "../providers/provider.js";
 import { collectRepositoryContext } from "../repository/context.js";
-import type { PlanArtifact, PlanDecision } from "../schemas/plan.js";
+import type {
+  ClarificationQuestion,
+  PlanArtifact,
+  PlanDecision,
+} from "../schemas/plan.js";
 import {
   loadSelectedSkills,
   loadSkillIndex,
@@ -94,10 +98,51 @@ export interface InteractivePlanResult {
   plan?: PlanArtifact;
 }
 
-export interface HeadlessPlanResult {
-  action: "approved";
-  planPath: string;
-  plan: PlanArtifact;
+export type HeadlessPlanResult =
+  | {
+      action: "needs_clarification";
+      needsClarification: true;
+      rationale: string;
+      questions: ClarificationQuestion[];
+    }
+  | {
+      action: "approved";
+      needsClarification: false;
+      rationale: string;
+      questions: [];
+      planPath: string;
+      plan: PlanArtifact;
+    };
+
+export function formatHeadlessPlanJson(result: HeadlessPlanResult): string {
+  if (result.needsClarification) {
+    return JSON.stringify(
+      {
+        action: result.action,
+        needsClarification: true,
+        rationale: result.rationale,
+        questions: result.questions,
+      },
+      null,
+      2,
+    );
+  }
+
+  return JSON.stringify(
+    {
+      action: result.action,
+      needsClarification: false,
+      rationale: result.rationale,
+      questions: result.questions,
+      planPath: result.planPath,
+      planId: result.plan.id,
+      status: result.plan.status,
+      stepCount: result.plan.steps.length,
+      plan: result.plan,
+    },
+    null,
+    2,
+  );
 }
 
 export async function runInteractivePlan(input: {
@@ -266,6 +311,7 @@ export async function runHeadlessPlan(input: {
   specContent?: string;
   sourceSpecPath?: string;
   decisions?: PlanDecision[];
+  skipClarification?: boolean;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
   skillDirs?: string[];
@@ -286,6 +332,33 @@ export async function runHeadlessPlan(input: {
     skillIndex,
     { role: "planner", maxTotalChars: 12_000 },
   );
+
+  let rationale = "Clarification skipped.";
+  if (!input.skipClarification) {
+    const clarification = await createClarificationQuestions(
+      input.plannerProvider,
+      input.goal,
+      repoContext,
+      {
+        priorDecisions: input.decisions ?? [],
+        specContent: input.specContent,
+        memoryContext: memoryContext || undefined,
+        activePlannerSkills,
+      },
+    );
+    if (clarification.needsClarification && clarification.questions.length > 0) {
+      return {
+        action: "needs_clarification",
+        needsClarification: true,
+        rationale: clarification.rationale,
+        questions: clarification.questions,
+      };
+    }
+    rationale =
+      clarification.needsClarification && clarification.questions.length === 0
+        ? "Planner flagged clarification without questions; proceeding to plan."
+        : clarification.rationale;
+  }
 
   const taskPlan = await createPlan(
     input.plannerProvider,
@@ -316,6 +389,9 @@ export async function runHeadlessPlan(input: {
 
   return {
     action: "approved",
+    needsClarification: false,
+    rationale,
+    questions: [],
     planPath,
     plan: artifact,
   };

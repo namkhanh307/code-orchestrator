@@ -1,6 +1,9 @@
+import path from "node:path";
+
 import { loadConfig, type OrchestratorConfig } from "./config.js";
 import { ensureGlobalHome } from "./cli/setup.js";
 import { createProviderForRole } from "./providers/factory.js";
+import type { ModelProvider } from "./providers/provider.js";
 import { createPlan } from "./agents/planner.js";
 import { collectRepositoryContext } from "./repository/context.js";
 import type { VerificationSummary } from "./repository/verify.js";
@@ -140,15 +143,32 @@ export async function runPlanCommand(options: {
 export async function runPlanCommandHeadless(options: {
   goal?: string;
   specPath?: string;
+  skipClarification?: boolean;
+  plannerProvider?: ModelProvider;
+  projectRoot?: string;
+  homeDir?: string;
 }): Promise<HeadlessPlanResult> {
-  await ensureGlobalHome();
-  const config = await loadConfig();
-  const plannerProvider = createProviderForRole(config.roles.planner);
+  await ensureGlobalHome(
+    options.homeDir !== undefined ? { homeDir: options.homeDir } : undefined,
+  );
+  const config =
+    options.projectRoot !== undefined || options.homeDir !== undefined
+      ? await loadConfig({
+          projectRoot: options.projectRoot,
+          globalConfigPath:
+            options.homeDir !== undefined
+              ? path.join(options.homeDir, "config.json")
+              : undefined,
+        })
+      : await loadConfig();
+  const plannerProvider =
+    options.plannerProvider ?? createProviderForRole(config.roles.planner);
 
   if (options.specPath) {
     return compileSpecToPlanHeadless({
       projectRoot: config.repositoryPath,
       specPath: options.specPath,
+      skipClarification: options.skipClarification,
       plannerProvider,
       maxContextCharacters: config.maxContextCharacters,
       skillDirs: config.skillDirs,
@@ -158,6 +178,7 @@ export async function runPlanCommandHeadless(options: {
   return runHeadlessPlan({
     projectRoot: config.repositoryPath,
     goal: options.goal ?? "",
+    skipClarification: options.skipClarification,
     plannerProvider,
     maxContextCharacters: config.maxContextCharacters,
     skillDirs: config.skillDirs,

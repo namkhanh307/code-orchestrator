@@ -41,6 +41,7 @@ export async function compileSpecFileToPlan(input: {
 export async function compileSpecToPlanHeadless(input: {
   projectRoot: string;
   specPath: string;
+  skipClarification?: boolean;
   plannerProvider: ModelProvider;
   maxContextCharacters: number;
   skillDirs?: string[];
@@ -57,6 +58,7 @@ export async function compileSpecToPlanHeadless(input: {
     goal: `Implement the specification in ${input.specPath}`,
     specContent,
     sourceSpecPath: input.specPath,
+    skipClarification: input.skipClarification,
     plannerProvider: input.plannerProvider,
     maxContextCharacters: input.maxContextCharacters,
     skillDirs: input.skillDirs,

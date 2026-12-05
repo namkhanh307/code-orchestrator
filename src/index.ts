@@ -29,7 +29,10 @@ import {
   runPlanCommandHeadless,
   runWorkflow,
 } from "./orchestrator.js";
-import { createTerminalPromptIO } from "./planning/interview.js";
+import {
+  createTerminalPromptIO,
+  formatHeadlessPlanJson,
+} from "./planning/interview.js";
 import {
   approvePlanArtifact,
   computePlanScopeDigest,
@@ -38,11 +41,11 @@ import {
 
 const USAGE = `
 Usage:
-  code-orchestrator setup                            Initialize ~/.code-orchestrator/ home
+  code-orchestrator setup [--force] [--global-hosts] Initialize ~/.code-orchestrator/ home
   code-orchestrator init                             Initialize current project (.skills, .code-orchestrator, AGENTS.md)
-  code-orchestrator sync                             Sync updated skills & hooks from ~/.code-orchestrator/
-  code-orchestrator plan "<goal>"                    Interactively clarify and create an execution plan
-  code-orchestrator plan --spec <file.md>            Compile a Markdown spec into an execution plan
+  code-orchestrator sync [--force]                   Sync updated skills & hooks from ~/.code-orchestrator/
+  code-orchestrator plan "<goal>" [--headless]       Interactively clarify and create an execution plan
+  code-orchestrator plan --spec <file.md> [--headless] Compile a Markdown spec into an execution plan
   code-orchestrator run "<task>" [--step-approval]   Run the coding orchestrator workflow
   code-orchestrator run --plan <file.json>           Execute an approved plan artifact
   code-orchestrator run --spec <file.md>             Compile a spec and execute the approved plan
@@ -57,15 +60,29 @@ Usage:
   code-orchestrator --version                        Show installed package version
 `.trim();
 
-async function main(): Promise<void> {
-  const parsed = parseCliArgs(process.argv.slice(2));
+export interface CliDependencies {
+  ensureGlobalHome?: typeof ensureGlobalHome;
+  initProject?: typeof initProject;
+  syncProject?: typeof syncProject;
+  runPlanCommandHeadless?: typeof runPlanCommandHeadless;
+  log?: (text: string) => void;
+}
+
+export async function runCli(
+  argv: string[] = process.argv.slice(2),
+  deps: CliDependencies = {},
+): Promise<number> {
+  const setupHome = deps.ensureGlobalHome ?? ensureGlobalHome;
+  const runInit = deps.initProject ?? initProject;
+  const runSync = deps.syncProject ?? syncProject;
+  const runHeadless = deps.runPlanCommandHeadless ?? runPlanCommandHeadless;
+  const log = deps.log ?? ((text: string) => console.log(text));
+
+  const parsed = parseCliArgs(argv);
 
   if (parsed.command === "help") {
-    console.log(USAGE);
-    if (parsed.exitCode !== 0) {
-      process.exitCode = parsed.exitCode;
-    }
-    return;
+    log(USAGE);
+    return parsed.exitCode;
   }
 
   if (parsed.command === "version") {
@@ -78,35 +95,51 @@ async function main(): Promise<void> {
       name?: string;
       version?: string;
     };
-    console.log(`${pkg.name ?? "coding-orchestrator"} v${pkg.version ?? "0.0.0"}`);
-    return;
+    log(`${pkg.name ?? "coding-orchestrator"} v${pkg.version ?? "0.0.0"}`);
+    return 0;
   }
 
   if (parsed.command === "setup") {
-    const result = await ensureGlobalHome();
-    console.log(`Global home ready at ${result.homeDir}`);
+    const result = await setupHome({
+      force: parsed.force,
+      globalHosts: parsed.globalHosts,
+    });
+    log(`Global home ready at ${result.homeDir}`);
     if (result.seededSkills.length > 0) {
-      console.log(`Seeded skills: ${result.seededSkills.join(", ")}`);
+      log(`Seeded skills: ${result.seededSkills.join(", ")}`);
     }
-    return;
+    if (result.syncedHostSkillDirs.length > 0) {
+      log(`Synced host skills: ${result.syncedHostSkillDirs.join(", ")}`);
+    }
+    return 0;
   }
 
   if (parsed.command === "init") {
-    const result = await initProject(process.cwd());
-    console.log(`Initialized project at ${result.projectRoot}`);
-    console.log(
+    const result = await runInit(process.cwd());
+    log(`Initialized project at ${result.projectRoot}`);
+    log(
       `Copied ${result.skillsCopied.length} skill(s), ${result.hooksCopied.length} hook(s).`,
     );
-    return;
+    return 0;
   }
 
   if (parsed.command === "sync") {
-    const result = await syncProject(process.cwd());
-    console.log(`Synced project at ${result.projectRoot}`);
-    console.log(
+    const result = await runSync(process.cwd(), {
+      force: parsed.force,
+    });
+    log(`Synced project at ${result.projectRoot}`);
+    log(
       `Updated ${result.skillsUpdated.length} skill(s), ${result.hooksUpdated.length} hook(s).`,
     );
-    return;
+    if (result.skillsSkipped.length > 0) {
+      log(
+        `Skipped locally modified skill(s): ${result.skillsSkipped.join(", ")}`,
+      );
+    }
+    if (result.syncedHostSkillDirs.length > 0) {
+      log(`Synced host skills: ${result.syncedHostSkillDirs.join(", ")}`);
+    }
+    return 0;
   }
 
   if (parsed.command === "memory") {
@@ -118,12 +151,12 @@ async function main(): Promise<void> {
         maxLessonsPerDomain: parsed.lessonLimit,
       });
       if (parsed.json) {
-        console.log(JSON.stringify(result, null, 2));
-        return;
+        log(JSON.stringify(result, null, 2));
+        return 0;
       }
       const formatted = formatMemoryForPrompt(result, Number.POSITIVE_INFINITY);
-      console.log(formatted || "NO MATCH");
-      return;
+      log(formatted || "NO MATCH");
+      return 0;
     }
 
     if (parsed.action === "learn") {
@@ -140,20 +173,20 @@ async function main(): Promise<void> {
         bugRef: parsed.bugRef,
       });
       if (parsed.json) {
-        console.log(JSON.stringify(result, null, 2));
+        log(JSON.stringify(result, null, 2));
       } else {
-        console.log(
+        log(
           `Saved ${result.lesson.status} lesson "${result.lesson.id}" in ${result.domainPath}`,
         );
       }
-      return;
+      return 0;
     }
 
     const verifyResult = await verifyMemory(projectRoot);
     if (parsed.json) {
-      console.log(JSON.stringify(verifyResult, null, 2));
+      log(JSON.stringify(verifyResult, null, 2));
     } else {
-      console.log(
+      log(
         `Memory verify: domains=${verifyResult.totalDomains}, lessons=${verifyResult.totalLessons}, errors=${verifyResult.errors.length}, missingRefs=${verifyResult.missingReferences.length}, stale=${verifyResult.staleLessons.length}`,
       );
       for (const err of verifyResult.errors) {
@@ -168,8 +201,7 @@ async function main(): Promise<void> {
         );
       }
     }
-    process.exitCode = verifyResult.exitCode;
-    return;
+    return verifyResult.exitCode;
   }
 
   if (parsed.command === "context") {
@@ -189,9 +221,8 @@ async function main(): Promise<void> {
             endLine: parsed.endLine,
             maxChars: parsed.maxChars,
           });
-    console.log(packet.text);
-    process.exitCode = packet.exitCode;
-    return;
+    log(packet.text);
+    return packet.exitCode;
   }
 
   if (parsed.command === "skills") {
@@ -202,12 +233,12 @@ async function main(): Promise<void> {
       role: parsed.role,
     });
     if (parsed.json) {
-      console.log(JSON.stringify(skills, null, 2));
-      return;
+      log(JSON.stringify(skills, null, 2));
+      return 0;
     }
     if (skills.length === 0) {
-      console.log("No matching skills found.");
-      return;
+      log("No matching skills found.");
+      return 0;
     }
     for (const skill of skills) {
       const rolesTag =
@@ -216,62 +247,51 @@ async function main(): Promise<void> {
           : skill.audience === "conductor"
             ? " [conductor]"
             : "";
-      console.log(`${skill.name}${rolesTag} — ${skill.description}`);
+      log(`${skill.name}${rolesTag} — ${skill.description}`);
     }
-    return;
+    return 0;
   }
 
   if (parsed.command === "status") {
     const { runs } = await getWorkflowStatus(parsed.runId);
     if (parsed.json) {
-      console.log(JSON.stringify(runs, null, 2));
-      return;
+      log(JSON.stringify(runs, null, 2));
+      return 0;
     }
     if (runs.length === 0) {
-      console.log("No orchestrator runs found in .code-orchestrator/runs/.");
-      return;
+      log("No orchestrator runs found in .code-orchestrator/runs/.");
+      return 0;
     }
 
     for (const run of runs) {
-      console.log(
+      log(
         `${run.runId} | ${run.status} | step ${run.currentStepIndex}/${run.steps.length} | ${run.branch}`,
       );
       if (parsed.runId) {
         for (const step of run.steps) {
-          console.log(
+          log(
             `  - ${step.stepId}: ${step.status} (attempts=${step.attempts}${step.commitHash ? `, commit=${step.commitHash}` : ""})`,
           );
           if (step.blockerQuestion) {
-            console.log(`    Blocker: ${step.blockerQuestion}`);
+            log(`    Blocker: ${step.blockerQuestion}`);
           }
           if (step.lastError) {
-            console.log(`    Error: ${step.lastError}`);
+            log(`    Error: ${step.lastError}`);
           }
         }
       }
     }
-    return;
+    return 0;
   }
 
   if (parsed.command === "plan") {
     if (parsed.headless) {
-      const result = await runPlanCommandHeadless({
+      const result = await runHeadless({
         goal: parsed.goal,
         specPath: parsed.specPath,
       });
-      console.log(
-        JSON.stringify(
-          {
-            planPath: result.planPath,
-            planId: result.plan.id,
-            status: result.plan.status,
-            stepCount: result.plan.steps.length,
-          },
-          null,
-          2,
-        ),
-      );
-      return;
+      log(formatHeadlessPlanJson(result));
+      return 0;
     }
 
     const io = createTerminalPromptIO();
@@ -284,7 +304,7 @@ async function main(): Promise<void> {
     } finally {
       io.close?.();
     }
-    return;
+    return 0;
   }
 
   if (parsed.command === "resume") {
@@ -315,9 +335,8 @@ async function main(): Promise<void> {
             "approve",
           );
           if (choice === "abort") {
-            console.log("Resume aborted.");
-            process.exitCode = 3;
-            return;
+            log("Resume aborted.");
+            return 3;
           }
           approve = true;
         } finally {
@@ -332,8 +351,7 @@ async function main(): Promise<void> {
       cleanStep: parsed.cleanStep,
     });
     printStepExecutionSummary(res);
-    process.exitCode = res.exitCode;
-    return;
+    return res.exitCode;
   }
 
   if (parsed.specPath) {
@@ -346,16 +364,14 @@ async function main(): Promise<void> {
     }
 
     if (planResult.action !== "approved" || !planResult.planPath) {
-      process.exitCode = planResult.action === "draft" ? 3 : 0;
-      return;
+      return planResult.action === "draft" ? 3 : 0;
     }
 
     const res = await runApprovedPlanWorkflow(planResult.planPath, {
       stepApprovalMode: parsed.stepApproval,
     });
     printStepExecutionSummary(res);
-    process.exitCode = res.exitCode;
-    return;
+    return res.exitCode;
   }
 
   if (parsed.planPath) {
@@ -374,9 +390,8 @@ async function main(): Promise<void> {
           "approve",
         );
         if (choice === "abort") {
-          console.log("Execution aborted.");
-          process.exitCode = 3;
-          return;
+          log("Execution aborted.");
+          return 3;
         }
         await approvePlanArtifact(parsed.planPath);
       } finally {
@@ -388,8 +403,7 @@ async function main(): Promise<void> {
       stepApprovalMode: parsed.stepApproval,
     });
     printStepExecutionSummary(res);
-    process.exitCode = res.exitCode;
-    return;
+    return res.exitCode;
   }
 
   const result = await runWorkflow(parsed.task ?? "", {
@@ -406,13 +420,15 @@ async function main(): Promise<void> {
       lastVerification: result.verification,
       lastReview: result.review,
     });
-    process.exitCode = exitCode;
+    return exitCode;
   } else if (
     !result.verification.allPassed ||
     result.review?.decision === "request_changes"
   ) {
-    process.exitCode = 2;
+    return 2;
   }
+
+  return 0;
 }
 
 function printStepExecutionSummary(result: StepExecutionResult): void {
@@ -487,12 +503,40 @@ function printStepExecutionSummary(result: StepExecutionResult): void {
   }
 }
 
-main().catch((error: unknown) => {
-  console.error("\nWorkflow failed:");
-  if (error instanceof Error) {
-    console.error(error.stack || error.message);
-  } else {
-    console.error(error);
+async function isDirectExecution(): Promise<boolean> {
+  const entry = process.argv[1];
+  if (!entry) {
+    return false;
   }
-  process.exitCode = 1;
+  const modulePath = fileURLToPath(import.meta.url);
+  try {
+    const [resolvedEntry, resolvedModule] = await Promise.all([
+      fs.realpath(path.resolve(entry)),
+      fs.realpath(modulePath),
+    ]);
+    return resolvedEntry === resolvedModule;
+  } catch {
+    return path.resolve(entry) === modulePath;
+  }
+}
+
+void isDirectExecution().then((direct) => {
+  if (!direct) {
+    return;
+  }
+  return runCli(process.argv.slice(2))
+    .then((exitCode) => {
+      if (exitCode !== 0) {
+        process.exitCode = exitCode;
+      }
+    })
+    .catch((error: unknown) => {
+      console.error("\nWorkflow failed:");
+      if (error instanceof Error) {
+        console.error(error.stack || error.message);
+      } else {
+        console.error(error);
+      }
+      process.exitCode = 1;
+    });
 });

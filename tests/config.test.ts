@@ -4,7 +4,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { DEFAULT_CONFIG, loadConfig } from "../src/config.js";
+import {
+  DEFAULT_CONFIG,
+  WorkerSessionsConfigSchema,
+  loadConfig,
+} from "../src/config.js";
 
 test("loadConfig returns defaults with zero API keys when no JSON files exist", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-cfg-"));
@@ -104,6 +108,151 @@ test("loadConfig merges syncGlobalHostSkills with project precedence", async () 
     });
     assert.equal(projectEnabled.syncGlobalHostSkills, true);
   } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadConfig returns workerSessions defaults and WorkerSessionsConfigSchema validates values", async () => {
+  assert.deepEqual(DEFAULT_CONFIG.workerSessions, {
+    keepWorkerSessions: false,
+    isolateWorkerCwd: true,
+    cleanupTimeoutMs: 5_000,
+  });
+  assert.deepEqual(WorkerSessionsConfigSchema.parse({}), {
+    keepWorkerSessions: false,
+    isolateWorkerCwd: true,
+    cleanupTimeoutMs: 5_000,
+  });
+  assert.throws(() =>
+    WorkerSessionsConfigSchema.parse({ cleanupTimeoutMs: 0 }),
+  );
+
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-cfg-ws-"));
+  const prevKeep = process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+  delete process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+  try {
+    const config = await loadConfig({
+      globalConfigPath: path.join(tempRoot, "missing-global.json"),
+      projectRoot: tempRoot,
+    });
+    assert.deepEqual(config.workerSessions, {
+      keepWorkerSessions: false,
+      isolateWorkerCwd: true,
+      cleanupTimeoutMs: 5_000,
+    });
+  } finally {
+    if (prevKeep === undefined) {
+      delete process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+    } else {
+      process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS = prevKeep;
+    }
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadConfig merges workerSessions across global and project configs with project precedence", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-cfg-ws-merge-"));
+  const prevKeep = process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+  delete process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+  try {
+    const globalPath = path.join(tempRoot, "global.json");
+    const projectDir = path.join(tempRoot, "repo");
+    await fs.mkdir(path.join(projectDir, ".code-orchestrator"), { recursive: true });
+
+    await fs.writeFile(
+      globalPath,
+      JSON.stringify({
+        workerSessions: {
+          keepWorkerSessions: true,
+          cleanupTimeoutMs: 8_000,
+        },
+      }),
+    );
+
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({
+        workerSessions: {
+          cleanupTimeoutMs: 12_000,
+        },
+      }),
+    );
+
+    const merged = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.deepEqual(merged.workerSessions, {
+      keepWorkerSessions: true,
+      isolateWorkerCwd: true,
+      cleanupTimeoutMs: 12_000,
+    });
+
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({
+        workerSessions: {
+          keepWorkerSessions: false,
+          isolateWorkerCwd: false,
+        },
+      }),
+    );
+
+    const overridden = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.deepEqual(overridden.workerSessions, {
+      keepWorkerSessions: false,
+      isolateWorkerCwd: false,
+      cleanupTimeoutMs: 8_000,
+    });
+  } finally {
+    if (prevKeep === undefined) {
+      delete process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+    } else {
+      process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS = prevKeep;
+    }
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS=1 forces keepWorkerSessions to true", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-cfg-ws-env-"));
+  const prevKeep = process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+  try {
+    const globalPath = path.join(tempRoot, "global.json");
+    const projectDir = path.join(tempRoot, "repo");
+    await fs.mkdir(path.join(projectDir, ".code-orchestrator"), { recursive: true });
+
+    await fs.writeFile(
+      globalPath,
+      JSON.stringify({ workerSessions: { keepWorkerSessions: false } }),
+    );
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({ workerSessions: { keepWorkerSessions: false } }),
+    );
+
+    process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS = "1";
+    const forced = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.equal(forced.workerSessions?.keepWorkerSessions, true);
+
+    process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS = "0";
+    const notForced = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.equal(notForced.workerSessions?.keepWorkerSessions, false);
+  } finally {
+    if (prevKeep === undefined) {
+      delete process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS;
+    } else {
+      process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS = prevKeep;
+    }
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });

@@ -112,6 +112,13 @@ export function enforceReviewDoDGate(
   };
 }
 
+export interface ReviewImplementationOptions {
+  cwd?: string;
+  runId?: string;
+  stepId?: string;
+  isolateCwd?: boolean;
+}
+
 export async function reviewImplementation(
   provider: ModelProvider,
   task: string,
@@ -120,10 +127,18 @@ export async function reviewImplementation(
   gitDiff: string,
   verifySummary: VerificationSummary,
   activeSkills: LoadedSkill[] = [],
+  options: ReviewImplementationOptions = {},
 ): Promise<CodeReview> {
   const result = await provider.generateStructured({
     schemaName: "code_review",
     schema: CodeReviewSchema,
+    cwd: options.cwd,
+    workerMeta: {
+      role: "reviewer",
+      runId: options.runId,
+      stepId: options.stepId,
+      isolateCwd: options.isolateCwd,
+    },
     systemPrompt: REVIEWER_SYSTEM_PROMPT,
 
     userPrompt: `
@@ -162,6 +177,10 @@ export async function reviewStep(
     activeSkills?: LoadedSkill[];
     memoryContext?: string;
     symbolEdgeContext?: string;
+    cwd?: string;
+    runId?: string;
+    stepId?: string;
+    isolateCwd?: boolean;
   },
 ): Promise<CodeReview> {
   const memorySection = input.memoryContext
@@ -174,6 +193,13 @@ export async function reviewStep(
   const result = await provider.generateStructured({
     schemaName: "code_review",
     schema: CodeReviewSchema,
+    cwd: input.cwd,
+    workerMeta: {
+      role: "reviewer",
+      runId: input.runId,
+      stepId: input.stepId ?? input.step.id,
+      isolateCwd: input.isolateCwd,
+    },
     systemPrompt: REVIEWER_SYSTEM_PROMPT,
 
     userPrompt: `
@@ -213,6 +239,10 @@ export async function reviewBranch(
     verifySummary: VerificationSummary;
     activeSkills?: LoadedSkill[];
     memoryContext?: string;
+    cwd?: string;
+    runId?: string;
+    stepId?: string;
+    isolateCwd?: boolean;
   },
 ): Promise<CodeReview> {
   const memorySection = input.memoryContext
@@ -222,6 +252,13 @@ export async function reviewBranch(
   const result = await provider.generateStructured({
     schemaName: "code_review",
     schema: CodeReviewSchema,
+    cwd: input.cwd,
+    workerMeta: {
+      role: "reviewer",
+      runId: input.runId,
+      stepId: input.stepId,
+      isolateCwd: input.isolateCwd,
+    },
     systemPrompt: `${REVIEWER_SYSTEM_PROMPT}\n- On final branch review, optionally populate candidateLessons with 0-3 durable, non-obvious architectural boundaries, gotchas, or repair root-causes discovered during this run (lowercase kebab-case domain/id and real repository-relative sourceFiles). Leave candidateLessons empty for routine changes.`,
 
     userPrompt: `

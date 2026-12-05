@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
 import { AgyCliProvider } from "../../src/providers/agy-provider.js";
 import type { CliRunner } from "../../src/providers/cli-runner.js";
+import { resetAgyEphemeralSupportCache } from "../../src/providers/session-cleanup.js";
 
 const SampleSchema = z.object({
   summary: z.string(),
@@ -164,5 +166,258 @@ test("AgyCliProvider throws when agy exits non-zero", async () => {
         userPrompt: "usr",
       }),
     /agy exited with code 1.*Authentication required/,
+  );
+});
+
+test("AgyCliProvider cleans up conversationId in finally on success and schema-validation error", async () => {
+  const calls: string[][] = [];
+  const successRunner: CliRunner = async (_cmd, args) => {
+    calls.push(args);
+    if (args[0] === "conversations") {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        conversationId: "conv-success-1",
+        structured_output: { summary: "Done", steps: ["1"] },
+      }),
+      stderr: "",
+    };
+  };
+
+  const okProvider = new AgyCliProvider("gemini-4-hydrogen", "medium", successRunner);
+  await okProvider.generateStructured({
+    schemaName: "sample_plan",
+    schema: SampleSchema,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+  });
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ["conversations", "clean", "--yes", "conv-success-1"]);
+
+  const errorCalls: string[][] = [];
+  const schemaErrorRunner: CliRunner = async (_cmd, args) => {
+    errorCalls.push(args);
+    if (args[0] === "conversations") {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        conversationId: "conv-err-2",
+        structured_output: { invalid: true },
+      }),
+      stderr: "",
+    };
+  };
+
+  const errProvider = new AgyCliProvider("gemini-4-hydrogen", "medium", schemaErrorRunner);
+  await assert.rejects(() =>
+    errProvider.generateStructured({
+      schemaName: "sample_plan",
+      schema: SampleSchema,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+    }),
+  );
+
+  assert.equal(errorCalls.length, 2);
+  assert.deepEqual(errorCalls[1], ["conversations", "clean", "--yes", "conv-err-2"]);
+});
+
+test("AgyCliProvider skips cleanup when keepWorkerSessions is true or env override is set", async () => {
+  const calls: string[][] = [];
+  const mockRunner: CliRunner = async (_cmd, args) => {
+    calls.push(args);
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        conversationId: "conv-keep",
+        structured_output: { summary: "Kept", steps: [] },
+      }),
+      stderr: "",
+    };
+  };
+
+  const cfgProvider = new AgyCliProvider("gemini-4-hydrogen", "medium", mockRunner, {
+    workerSessions: { keepWorkerSessions: true },
+  });
+  await cfgProvider.generateStructured({
+    schemaName: "sample_plan",
+    schema: SampleSchema,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+  });
+  assert.equal(calls.length, 1);
+
+  const envProvider = new AgyCliProvider("gemini-4-hydrogen", "medium", mockRunner);
+  await envProvider.generateStructured({
+    schemaName: "sample_plan",
+    schema: SampleSchema,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    env: { CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS: "1" },
+  });
+  assert.equal(calls.length, 2);
+});
+
+test("AgyCliProvider probes --ephemeral when checkEphemeralFlag is true and skips cleanup", async () => {
+  resetAgyEphemeralSupportCache();
+  const calls: string[][] = [];
+  const mockRunner: CliRunner = async (_cmd, args) => {
+    calls.push(args);
+    if (args.length === 1 && args[0] === "--help") {
+      return { exitCode: 0, stdout: "Options:\n  --ephemeral  Do not persist", stderr: "" };
+    }
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        conversationId: "conv-ephem",
+        structured_output: { summary: "Ephemeral", steps: [] },
+      }),
+      stderr: "",
+    };
+  };
+
+  try {
+    const provider = new AgyCliProvider("gemini-4-hydrogen", "medium", mockRunner, {
+      checkEphemeralFlag: true,
+    });
+    await provider.generateStructured({
+      schemaName: "sample_plan",
+      schema: SampleSchema,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+    });
+
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], ["--help"]);
+    assert.ok(calls[1].includes("--ephemeral"));
+  } finally {
+    resetAgyEphemeralSupportCache();
+  }
+});
+
+test("AgyCliProvider wraps prompt with workerMeta and routes cwd via resolveWorkerCwd", async () => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), "agy-repo-"));
+  const capturedCwds: string[] = [];
+  let capturedStdin = "";
+  let schemaPathDuringRun = "";
+
+  const mockRunner: CliRunner = async (_cmd, args, options) => {
+    capturedCwds.push(options?.cwd ?? "");
+    capturedStdin = options?.stdin ?? "";
+    const idx = args.indexOf("--json-schema");
+    schemaPathDuringRun = args[idx + 1] ?? "";
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        structured_output: { summary: "Ok", steps: [] },
+      }),
+      stderr: "",
+    };
+  };
+
+  try {
+    const provider = new AgyCliProvider("gemini-4-hydrogen", "medium", mockRunner, {
+      repoRoot,
+    });
+
+    await provider.generateStructured({
+      schemaName: "sample_plan",
+      schema: SampleSchema,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      workerMeta: {
+        role: "planner",
+        runId: "run-1",
+        stepId: "step-2",
+        isolateCwd: true,
+      },
+    });
+
+    assert.ok(
+      capturedStdin.startsWith("[WORKER:planner | run-1 | step-2]\n\n"),
+    );
+    assert.equal(
+      capturedCwds[0],
+      path.join(repoRoot, ".code-orchestrator", "worker-cwd"),
+    );
+    assert.equal(schemaPathDuringRun.startsWith(repoRoot), false);
+
+    const worktreeCwd = path.join(repoRoot, ".worktrees", "run-1");
+    await provider.generateStructured({
+      schemaName: "sample_plan",
+      schema: SampleSchema,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      cwd: worktreeCwd,
+      workerMeta: {
+        role: "implementer",
+        runId: "run-1",
+        stepId: "step-2",
+        isolateCwd: true,
+      },
+    });
+
+    assert.equal(capturedCwds[1], worktreeCwd);
+  } finally {
+    await fs.rm(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("AgyCliProvider does not mask worker result or error when cleanup fails", async () => {
+  const throwingCleanupRunner: CliRunner = async (_cmd, args) => {
+    if (args[0] === "conversations") {
+      throw new Error("clean command crashed");
+    }
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        conversationId: "conv-clean-fail",
+        structured_output: { summary: "Survived", steps: [] },
+      }),
+      stderr: "",
+    };
+  };
+
+  const okProvider = new AgyCliProvider("gemini-4-hydrogen", "medium", throwingCleanupRunner);
+  const result = await okProvider.generateStructured({
+    schemaName: "sample_plan",
+    schema: SampleSchema,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+  });
+  assert.deepEqual(result.output, { summary: "Survived", steps: [] });
+
+  const failingWorkerRunner: CliRunner = async (_cmd, args) => {
+    if (args[0] === "conversations") {
+      return { exitCode: 1, stdout: "", stderr: "clean failed" };
+    }
+    return {
+      exitCode: 1,
+      stdout: JSON.stringify({ conversationId: "conv-worker-fail" }),
+      stderr: "primary worker failure",
+    };
+  };
+
+  const errProvider = new AgyCliProvider("gemini-4-hydrogen", "medium", failingWorkerRunner);
+  await assert.rejects(
+    () =>
+      errProvider.generateStructured({
+        schemaName: "sample_plan",
+        schema: SampleSchema,
+        systemPrompt: "sys",
+        userPrompt: "usr",
+      }),
+    /primary worker failure/,
   );
 });

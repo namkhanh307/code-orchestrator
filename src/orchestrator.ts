@@ -151,7 +151,10 @@ export async function runPlanCommand(options: {
 }): Promise<InteractivePlanResult> {
   await ensureGlobalHome();
   const config = await loadConfig();
-  const plannerProvider = createProviderForRole(config.roles.planner);
+  const plannerProvider = createProviderForRole(config.roles.planner, {
+    repoRoot: config.repositoryPath,
+    workerSessions: config.workerSessions,
+  });
 
   if (options.specPath) {
     return compileSpecFileToPlan({
@@ -196,7 +199,11 @@ export async function runPlanCommandHeadless(options: {
         })
       : await loadConfig();
   const plannerProvider =
-    options.plannerProvider ?? createProviderForRole(config.roles.planner);
+    options.plannerProvider ??
+    createProviderForRole(config.roles.planner, {
+      repoRoot: config.repositoryPath,
+      workerSessions: config.workerSessions,
+    });
 
   if (options.specPath) {
     return compileSpecToPlanHeadless({
@@ -262,7 +269,12 @@ export async function runInvestigation(
     options.config ?? (await loadConfig({ projectRoot: options.repoRoot }));
   const repoRoot = path.resolve(options.repoRoot ?? config.repositoryPath);
   const investigatorRole = resolveInvestigatorRoleConfig(config);
-  const provider = options.provider ?? createProviderForRole(investigatorRole);
+  const provider =
+    options.provider ??
+    createProviderForRole(investigatorRole, {
+      repoRoot: config.repositoryPath,
+      workerSessions: config.workerSessions,
+    });
 
   const targetPaths = options.paths ?? [];
   const targetSymbols = options.symbols ?? [];
@@ -359,10 +371,14 @@ export async function getWorkflowStatus(
 }
 
 function createProviders(config: OrchestratorConfig): StepExecutorProviders {
+  const sessionOptions = {
+    repoRoot: config.repositoryPath,
+    workerSessions: config.workerSessions,
+  };
   return {
-    planner: createProviderForRole(config.roles.planner),
-    implementer: createProviderForRole(config.roles.implementer),
-    reviewer: createProviderForRole(config.roles.reviewer),
+    planner: createProviderForRole(config.roles.planner, sessionOptions),
+    implementer: createProviderForRole(config.roles.implementer, sessionOptions),
+    reviewer: createProviderForRole(config.roles.reviewer, sessionOptions),
   };
 }
 

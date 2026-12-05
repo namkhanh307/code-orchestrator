@@ -502,4 +502,34 @@ test("runCli forwards setup and sync flags to ensureGlobalHome and syncProject",
 
   assert.equal(syncExitCode, 0);
   assert.deepEqual(receivedSyncOptions, { force: true });
+
+  let receivedInitOptions:
+    | { force?: boolean; globalHosts?: boolean }
+    | undefined;
+  const initLogs: string[] = [];
+  const initExitCode = await runCli(["init", "--force", "--global-hosts"], {
+    initProject: async (_root, options) => {
+      receivedInitOptions = options;
+      return {
+        projectRoot: "/tmp/proj",
+        skillsCopied: ["investigate", "plan-task", "run-task"],
+        hooksCopied: [],
+        syncedHostSkillDirs: [
+          "/tmp/user/.gemini/config/skills",
+          "/tmp/user/.copilot/skills",
+        ],
+      };
+    },
+    log: (text) => initLogs.push(text),
+  });
+
+  assert.equal(initExitCode, 0);
+  assert.deepEqual(receivedInitOptions, { force: true, globalHosts: true });
+  assert.ok(
+    initLogs.some((line) =>
+      line.includes(
+        "Synced host skills: /tmp/user/.gemini/config/skills, /tmp/user/.copilot/skills",
+      ),
+    ),
+  );
 });

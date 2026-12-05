@@ -16,6 +16,20 @@ const RoleConfigSchema = z.object({
 
 const PartialRoleConfigSchema = RoleConfigSchema.partial();
 
+export const WorkerSessionsConfigSchema = z.object({
+  keepWorkerSessions: z.boolean().default(false),
+  isolateWorkerCwd: z.boolean().default(true),
+  cleanupTimeoutMs: z.number().int().positive().default(5_000),
+});
+
+export type WorkerSessionsConfig = z.infer<typeof WorkerSessionsConfigSchema>;
+
+const PartialWorkerSessionsConfigSchema = z.object({
+  keepWorkerSessions: z.boolean().optional(),
+  isolateWorkerCwd: z.boolean().optional(),
+  cleanupTimeoutMs: z.number().int().positive().optional(),
+});
+
 const ConfigFileSchema = z.object({
   roles: z
     .object({
@@ -37,6 +51,7 @@ const ConfigFileSchema = z.object({
     .partial()
     .optional(),
   syncGlobalHostSkills: z.boolean().optional(),
+  workerSessions: PartialWorkerSessionsConfigSchema.optional(),
 });
 
 export type RoleConfig = z.infer<typeof RoleConfigSchema>;
@@ -57,6 +72,7 @@ export interface OrchestratorConfig {
     enabled: boolean;
   };
   syncGlobalHostSkills?: boolean;
+  workerSessions?: WorkerSessionsConfig;
   repositoryPath: string;
 }
 
@@ -88,6 +104,11 @@ export const DEFAULT_CONFIG: Omit<OrchestratorConfig, "repositoryPath"> = {
     enabled: true,
   },
   syncGlobalHostSkills: true,
+  workerSessions: {
+    keepWorkerSessions: false,
+    isolateWorkerCwd: true,
+    cleanupTimeoutMs: 5_000,
+  },
 };
 
 export interface LoadConfigOptions {
@@ -181,6 +202,25 @@ export async function loadConfig(
       projectJson.syncGlobalHostSkills ??
       globalJson.syncGlobalHostSkills ??
       DEFAULT_CONFIG.syncGlobalHostSkills,
+    workerSessions: {
+      keepWorkerSessions:
+        process.env.CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS === "1"
+          ? true
+          : (projectJson.workerSessions?.keepWorkerSessions ??
+            globalJson.workerSessions?.keepWorkerSessions ??
+            DEFAULT_CONFIG.workerSessions?.keepWorkerSessions ??
+            false),
+      isolateWorkerCwd:
+        projectJson.workerSessions?.isolateWorkerCwd ??
+        globalJson.workerSessions?.isolateWorkerCwd ??
+        DEFAULT_CONFIG.workerSessions?.isolateWorkerCwd ??
+        true,
+      cleanupTimeoutMs:
+        projectJson.workerSessions?.cleanupTimeoutMs ??
+        globalJson.workerSessions?.cleanupTimeoutMs ??
+        DEFAULT_CONFIG.workerSessions?.cleanupTimeoutMs ??
+        5_000,
+    },
     repositoryPath,
   };
 }

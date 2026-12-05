@@ -27,6 +27,7 @@ export interface SyncOptions {
   force?: boolean;
   globalHosts?: boolean;
   hostSkillDirs?: string[];
+  syncGlobalHostSkills?: boolean;
 }
 
 export interface SyncResult {
@@ -57,7 +58,8 @@ export async function syncProject(
     force,
     globalHosts: options.globalHosts,
     hostSkillDirs: options.hostSkillDirs,
-    syncGlobalHostSkills: config.syncGlobalHostSkills,
+    syncGlobalHostSkills:
+      options.syncGlobalHostSkills ?? config.syncGlobalHostSkills,
   });
 
   const globalSkillsDir = getGlobalSkillsDir(options.homeDir);

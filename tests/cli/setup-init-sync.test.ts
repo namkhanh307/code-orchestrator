@@ -4,7 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { getGlobalHostSkillDirs } from "../../src/cli/paths.js";
+import {
+  detectGlobalHostSkillTargets,
+  getGlobalHostSkillDirs,
+} from "../../src/cli/paths.js";
 import { ensureGlobalHome } from "../../src/cli/setup.js";
 import {
   ensureAgentsSessionEntryProtocol,
@@ -34,7 +37,7 @@ test("getGlobalHostSkillDirs resolves host skill paths with includeMissingParent
         includeMissingParents: true,
       }),
       [
-        path.join(emptyHome, ".gemini", "antigravity", "skills"),
+        path.join(emptyHome, ".gemini", "config", "skills"),
         path.join(emptyHome, ".copilot", "skills"),
       ],
     );
@@ -167,6 +170,7 @@ test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, .gitignore, 
     assert.match(rootGitignore, /node_modules\//);
     assert.match(rootGitignore, /\.worktrees\//);
     assert.match(rootGitignore, /\.code-orchestrator\/runs\//);
+    assert.match(rootGitignore, /\.code-orchestrator\/worker-cwd\//);
 
     const orchGitignore = await fs.readFile(
       path.join(projectDir, ".code-orchestrator", ".gitignore"),
@@ -174,6 +178,7 @@ test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, .gitignore, 
     );
     assert.match(orchGitignore, /runs\//);
     assert.match(orchGitignore, /specs\/draft-spec\.md/);
+    assert.match(orchGitignore, /worker-cwd\//);
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
@@ -403,6 +408,185 @@ test("ensureAgentsSessionEntryProtocol appends only the Session Entry Protocol s
     assert.doesNotMatch(content, /## Trailing Section/);
     assert.doesNotMatch(content, /Should not copy/);
     assert.equal(content.match(/## Session Entry Protocol/g)?.length, 1);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("detectGlobalHostSkillTargets detects Antigravity and Copilot via config dirs and PATH executables", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-detect-hosts-"));
+  try {
+    for (const marker of [
+      [".gemini", "config"],
+      [".gemini", "antigravity-cli"],
+      [".gemini", "antigravity"],
+    ]) {
+      const home = path.join(tempRoot, `agy-${marker.join("-")}`);
+      await fs.mkdir(path.join(home, ...marker), { recursive: true });
+      const targets = detectGlobalHostSkillTargets({
+        userHomeDir: home,
+        env: {},
+      });
+      assert.deepEqual(targets, [
+        {
+          provider: "agy",
+          skillsDir: path.join(home, ".gemini", "config", "skills"),
+        },
+      ]);
+    }
+
+    const emptyHome = path.join(tempRoot, "path-only-home");
+    const binDir = path.join(tempRoot, "bin");
+    await fs.mkdir(emptyHome, { recursive: true });
+    await fs.mkdir(binDir, { recursive: true });
+
+    const agyExe = path.join(
+      binDir,
+      process.platform === "win32" ? "agy.cmd" : "agy",
+    );
+    const copilotExe = path.join(
+      binDir,
+      process.platform === "win32" ? "copilot.cmd" : "copilot",
+    );
+    await fs.writeFile(agyExe, "echo agy\n", "utf8");
+    await fs.writeFile(copilotExe, "echo copilot\n", "utf8");
+    if (process.platform !== "win32") {
+      await fs.chmod(agyExe, 0o755);
+      await fs.chmod(copilotExe, 0o755);
+    }
+
+    const pathEnv: NodeJS.ProcessEnv =
+      process.platform === "win32"
+        ? { PATH: binDir, PATHEXT: ".CMD;.EXE" }
+        : { PATH: binDir };
+
+    assert.deepEqual(
+      detectGlobalHostSkillTargets({
+        userHomeDir: emptyHome,
+        env: pathEnv,
+      }),
+      [
+        {
+          provider: "agy",
+          skillsDir: path.join(emptyHome, ".gemini", "config", "skills"),
+        },
+        {
+          provider: "copilot",
+          skillsDir: path.join(emptyHome, ".copilot", "skills"),
+        },
+      ],
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("ensureGlobalHome reads syncGlobalHostSkills: false from <homeDir>/config.json unless globalHosts is true", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-setup-cfg-"));
+  try {
+    const fakeUserHome = path.join(tempRoot, "user-home");
+    const homeDir = path.join(tempRoot, ".code-orchestrator");
+    const customAgy = path.join(tempRoot, "agy-skills");
+    const customCopilot = path.join(tempRoot, "copilot-skills");
+    await fs.mkdir(fakeUserHome, { recursive: true });
+    await fs.mkdir(homeDir, { recursive: true });
+    await fs.writeFile(
+      path.join(homeDir, "config.json"),
+      JSON.stringify({ syncGlobalHostSkills: false }, null, 2),
+      "utf8",
+    );
+
+    await withEnv(
+      {
+        HOME: fakeUserHome,
+        USERPROFILE: fakeUserHome,
+        AGY_SKILLS_DIR: customAgy,
+        COPILOT_SKILLS_DIR: customCopilot,
+      },
+      async () => {
+        const skipped = await ensureGlobalHome({ homeDir });
+        assert.deepEqual(skipped.syncedHostSkillDirs, []);
+        await assert.rejects(
+          fs.access(path.join(customAgy, "plan-task", "SKILL.md")),
+        );
+
+        const forcedGlobalHosts = await ensureGlobalHome({
+          homeDir,
+          globalHosts: true,
+        });
+        assert.deepEqual(forcedGlobalHosts.syncedHostSkillDirs, [
+          path.resolve(customAgy),
+          path.resolve(customCopilot),
+        ]);
+        assert.match(
+          await fs.readFile(path.join(customAgy, "plan-task", "SKILL.md"), "utf8"),
+          /name: plan-task/,
+        );
+        assert.match(
+          await fs.readFile(path.join(customCopilot, "plan-task", "SKILL.md"), "utf8"),
+          /name: plan-task/,
+        );
+      },
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("initProject detects Antigravity and Copilot and installs joint skills into both global host directories", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-init-hosts-"));
+  try {
+    const fakeUserHome = path.join(tempRoot, "user-home");
+    const projectDir = path.join(tempRoot, "repo");
+    await fs.mkdir(path.join(fakeUserHome, ".gemini", "antigravity-cli"), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(fakeUserHome, ".copilot"), { recursive: true });
+    await fs.mkdir(projectDir, { recursive: true });
+
+    const agySkillsDir = path.join(fakeUserHome, ".gemini", "config", "skills");
+    const copilotSkillsDir = path.join(fakeUserHome, ".copilot", "skills");
+
+    await withEnv(
+      {
+        HOME: fakeUserHome,
+        USERPROFILE: fakeUserHome,
+        AGY_SKILLS_DIR: undefined,
+        COPILOT_SKILLS_DIR: undefined,
+        PATH: "",
+        Path: "",
+      },
+      async () => {
+        const initRes = await initProject(projectDir);
+        assert.deepEqual(initRes.syncedHostSkillDirs, [
+          agySkillsDir,
+          copilotSkillsDir,
+        ]);
+
+        for (const hostDir of [agySkillsDir, copilotSkillsDir]) {
+          for (const skillName of ["investigate", "plan-task", "run-task"]) {
+            const content = await fs.readFile(
+              path.join(hostDir, skillName, "SKILL.md"),
+              "utf8",
+            );
+            assert.match(content, new RegExp(`name: ${skillName}`));
+          }
+        }
+
+        const customMarker = "CUSTOM_LOCAL_HOST_EDIT";
+        const targetSkill = path.join(agySkillsDir, "plan-task", "SKILL.md");
+        await fs.writeFile(targetSkill, customMarker, "utf8");
+
+        await initProject(projectDir);
+        assert.equal(await fs.readFile(targetSkill, "utf8"), customMarker);
+
+        await initProject(projectDir, { force: true });
+        assert.match(
+          await fs.readFile(targetSkill, "utf8"),
+          /name: plan-task/,
+        );
+      },
+    );
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }

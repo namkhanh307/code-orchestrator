@@ -33,12 +33,17 @@ export interface SkillSyncManifest {
 export interface InitOptions {
   homeDir?: string;
   templatesDir?: string;
+  force?: boolean;
+  globalHosts?: boolean;
+  hostSkillDirs?: string[];
+  syncGlobalHostSkills?: boolean;
 }
 
 export interface InitResult {
   projectRoot: string;
   skillsCopied: string[];
   hooksCopied: string[];
+  syncedHostSkillDirs: string[];
 }
 
 export async function initProject(
@@ -53,10 +58,14 @@ export async function initProject(
     globalConfigPath: path.join(homeDir, "config.json"),
   });
 
-  await ensureGlobalHome({
+  const setupResult = await ensureGlobalHome({
     homeDir: options.homeDir,
     templatesDir,
-    syncGlobalHostSkills: config.syncGlobalHostSkills,
+    force: options.force,
+    globalHosts: options.globalHosts,
+    hostSkillDirs: options.hostSkillDirs,
+    syncGlobalHostSkills:
+      options.syncGlobalHostSkills ?? config.syncGlobalHostSkills,
   });
 
   const projectOrchDir = getProjectOrchestratorDir(resolvedRoot);
@@ -126,6 +135,7 @@ export async function initProject(
     projectRoot: resolvedRoot,
     skillsCopied,
     hooksCopied,
+    syncedHostSkillDirs: setupResult.syncedHostSkillDirs,
   };
 }
 
@@ -181,6 +191,7 @@ export async function ensureProjectGitignores(projectRoot: string): Promise<void
     ".worktrees/",
     ".code-orchestrator/runs/",
     ".code-orchestrator/garf-index.json",
+    ".code-orchestrator/worker-cwd/",
   ]);
 
   const orchGitignorePath = path.join(
@@ -190,6 +201,7 @@ export async function ensureProjectGitignores(projectRoot: string): Promise<void
   await ensureGitignoreEntries(orchGitignorePath, [
     "runs/",
     "specs/draft-spec.md",
+    "worker-cwd/",
   ]);
 }
 

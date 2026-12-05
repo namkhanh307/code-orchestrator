@@ -55,34 +55,115 @@ export interface GlobalHostSkillDirsOptions {
   userHomeDir?: string;
 }
 
-export function getGlobalHostSkillDirs(
+export interface GlobalHostSkillTarget {
+  provider: "agy" | "copilot";
+  skillsDir: string;
+}
+
+/**
+ * Detects installed host CLIs/editors (Antigravity and GitHub Copilot) and
+ * returns their global skill directory targets.
+ */
+export function detectGlobalHostSkillTargets(
   options: GlobalHostSkillDirsOptions = {},
-): string[] {
+): GlobalHostSkillTarget[] {
   const includeMissingParents = options.includeMissingParents ?? false;
   const env = options.env ?? process.env;
   const userHome = path.resolve(options.userHomeDir ?? os.homedir());
 
-  const dirs = new Set<string>();
+  const targets: GlobalHostSkillTarget[] = [];
 
   const agyOverride = env.AGY_SKILLS_DIR?.trim();
   if (agyOverride) {
-    dirs.add(path.resolve(agyOverride));
+    targets.push({ provider: "agy", skillsDir: path.resolve(agyOverride) });
   } else {
-    const agyDefault = path.join(userHome, ".gemini", "antigravity", "skills");
-    if (includeMissingParents || fs.existsSync(path.dirname(agyDefault))) {
-      dirs.add(agyDefault);
+    const agyDefault = path.join(userHome, ".gemini", "config", "skills");
+    const agyDetected =
+      includeMissingParents ||
+      fs.existsSync(path.join(userHome, ".gemini", "config")) ||
+      fs.existsSync(path.join(userHome, ".gemini", "antigravity-cli")) ||
+      fs.existsSync(path.join(userHome, ".gemini", "antigravity")) ||
+      isExecutableOnPath("agy", env);
+    if (agyDetected) {
+      targets.push({ provider: "agy", skillsDir: agyDefault });
     }
   }
 
   const copilotOverride = env.COPILOT_SKILLS_DIR?.trim();
   if (copilotOverride) {
-    dirs.add(path.resolve(copilotOverride));
+    targets.push({
+      provider: "copilot",
+      skillsDir: path.resolve(copilotOverride),
+    });
   } else {
     const copilotDefault = path.join(userHome, ".copilot", "skills");
-    if (includeMissingParents || fs.existsSync(path.dirname(copilotDefault))) {
-      dirs.add(copilotDefault);
+    const copilotDetected =
+      includeMissingParents ||
+      fs.existsSync(path.join(userHome, ".copilot")) ||
+      isExecutableOnPath("copilot", env);
+    if (copilotDetected) {
+      targets.push({ provider: "copilot", skillsDir: copilotDefault });
     }
   }
 
-  return [...dirs];
+  return targets;
+}
+
+export function getGlobalHostSkillDirs(
+  options: GlobalHostSkillDirsOptions = {},
+): string[] {
+  return [
+    ...new Set(
+      detectGlobalHostSkillTargets(options).map((target) => target.skillsDir),
+    ),
+  ];
+}
+
+function isExecutableOnPath(
+  commandName: string,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  const rawPath =
+    env.PATH ??
+    env.Path ??
+    Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1];
+  if (!rawPath) {
+    return false;
+  }
+
+  const dirs = rawPath
+    .split(path.delimiter)
+    .map((entry) => entry.trim().replace(/^"+|"+$/g, ""))
+    .filter(Boolean);
+
+  const candidates = buildExecutableCandidates(commandName, env);
+
+  for (const dir of dirs) {
+    for (const candidate of candidates) {
+      const fullPath = path.join(dir, candidate);
+      try {
+        if (fs.statSync(fullPath).isFile()) {
+          return true;
+        }
+      } catch {
+        // Ignore missing or inaccessible entries while scanning PATH.
+      }
+    }
+  }
+
+  return false;
+}
+
+function buildExecutableCandidates(
+  commandName: string,
+  env: NodeJS.ProcessEnv,
+): string[] {
+  if (process.platform === "win32" && path.extname(commandName) === "") {
+    const exts = (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+      .split(";")
+      .map((ext) => ext.trim())
+      .filter(Boolean);
+    return [commandName, ...exts.map((ext) => `${commandName}${ext}`)];
+  }
+  return [commandName];
 }

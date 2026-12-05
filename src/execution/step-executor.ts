@@ -385,6 +385,9 @@ async function driveExecutionLoop(input: {
           effort,
           memoryContext: stepMemoryContext || undefined,
           symbolEdgeContext: stepEdgeContext || undefined,
+          runId: runState.runId,
+          stepId: step.id,
+          isolateCwd: !useWorktree,
           stepContext: {
             activeStep: step,
             completedSteps,
@@ -497,6 +500,10 @@ async function driveExecutionLoop(input: {
           activeSkills: stepReviewSkills,
           memoryContext: stepMemoryContext || undefined,
           symbolEdgeContext: reviewEdgeContext || undefined,
+          cwd: runState.worktreePath,
+          runId: runState.runId,
+          stepId: step.id,
+          isolateCwd: !useWorktree,
         }),
         step.acceptanceCriteria,
       );
@@ -660,14 +667,14 @@ async function runFinalBranchReview(input: {
     ? formatMemoryForPrompt(branchMemoryResult)
     : "";
 
+  const useWorktree = runState.worktreeEnabled ?? true;
   const allStepsHaveOwnedPaths =
     plan.steps.length > 0 &&
     plan.steps.every((s) => s.ownedPaths && s.ownedPaths.length > 0);
   const unionOwnedPaths = allStepsHaveOwnedPaths
     ? [...new Set(plan.steps.flatMap((s) => s.ownedPaths ?? []))]
     : undefined;
-  const branchDiffPaths =
-    (runState.worktreeEnabled ?? true) ? undefined : unionOwnedPaths;
+  const branchDiffPaths = useWorktree ? undefined : unionOwnedPaths;
 
   const initialBranchDiff = await getBranchDiff(
     runState.worktreePath,
@@ -684,6 +691,10 @@ async function runFinalBranchReview(input: {
       verifySummary: lastVerification,
       activeSkills: branchReviewSkills,
       memoryContext: branchMemoryContext || undefined,
+      cwd: runState.worktreePath,
+      runId: runState.runId,
+      stepId: "final-review",
+      isolateCwd: !useWorktree,
     }),
   );
 
@@ -750,6 +761,9 @@ async function runFinalBranchReview(input: {
         effort,
         finalFixupMode: true,
         allowedOwnedPaths: unionOwnedPaths,
+        runId: runState.runId,
+        stepId: "final-fixup",
+        isolateCwd: !useWorktree,
       },
     );
 
@@ -821,6 +835,10 @@ async function runFinalBranchReview(input: {
         verifySummary: lastVerification,
         activeSkills: branchReviewSkills,
         memoryContext: branchMemoryContext || undefined,
+        cwd: runState.worktreePath,
+        runId: runState.runId,
+        stepId: "final-review",
+        isolateCwd: !useWorktree,
       }),
     );
 

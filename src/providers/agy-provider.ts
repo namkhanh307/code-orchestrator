@@ -11,15 +11,27 @@ import {
 import type {
   ModelProvider,
   ProviderResult,
+  ProviderSessionOptions,
   ReasoningEffort,
   StructuredGenerationRequest,
 } from "./provider.js";
+import {
+  cleanupAgySession,
+  extractAgyConversationId,
+  formatWorkerPrompt,
+  resolveWorkerCwd,
+  shouldKeepWorkerSessions,
+  supportsAgyEphemeralFlag,
+} from "./session-cleanup.js";
+
+export type { ProviderSessionOptions } from "./provider.js";
 
 export class AgyCliProvider implements ModelProvider {
   public constructor(
     private readonly model: string,
     private readonly defaultEffort: ReasoningEffort = "medium",
     private readonly runner: CliRunner = defaultCliRunner,
+    private readonly sessionOptions: ProviderSessionOptions = {},
   ) {}
 
   public async generateStructured<TSchema extends z.ZodType>(
@@ -27,24 +39,54 @@ export class AgyCliProvider implements ModelProvider {
   ): Promise<ProviderResult<z.infer<TSchema>>> {
     const jsonSchema = JSON.stringify(toJSONSchema(request.schema));
     const effort = request.effort ?? this.defaultEffort;
+    const envForSession = request.env ?? process.env;
+    const keepSessions = shouldKeepWorkerSessions(
+      this.sessionOptions.workerSessions,
+      envForSession,
+    );
+    const shouldProbeEphemeral =
+      !keepSessions &&
+      (this.sessionOptions.checkEphemeralFlag === true ||
+        (this.sessionOptions.checkEphemeralFlag !== false &&
+          this.runner === defaultCliRunner));
+    const usedEphemeralFlag = shouldProbeEphemeral
+      ? await supportsAgyEphemeralFlag(this.runner, {
+          checkEphemeralFlag: this.sessionOptions.checkEphemeralFlag,
+          timeoutMs: this.sessionOptions.workerSessions?.cleanupTimeoutMs,
+        })
+      : false;
 
-    const prompt = [
-      "IMPORTANT: Respond ONLY with valid JSON matching the requested schema. Do not invoke any file, shell, browser, or web tools.",
-      "",
-      "SYSTEM INSTRUCTIONS:",
-      request.systemPrompt,
-      "",
-      "USER REQUEST:",
-      request.userPrompt,
-    ].join("\n");
+    const prompt = formatWorkerPrompt(
+      [
+        "IMPORTANT: Respond ONLY with valid JSON matching the requested schema. Do not invoke any file, shell, browser, or web tools.",
+        "",
+        "SYSTEM INSTRUCTIONS:",
+        request.systemPrompt,
+        "",
+        "USER REQUEST:",
+        request.userPrompt,
+      ].join("\n"),
+      request.workerMeta,
+    );
 
     const scratchDir = await fs.mkdtemp(
       path.join(os.tmpdir(), "code-orch-agy-"),
     );
     const safeName = request.schemaName.replace(/[^a-zA-Z0-9._-]/g, "_");
     const schemaPath = path.join(scratchDir, `${safeName}.schema.json`);
+    let conversationId: string | undefined;
 
     try {
+      const resolvedCwd = this.sessionOptions.repoRoot
+        ? await resolveWorkerCwd({
+            requestedCwd: request.cwd,
+            repoRoot: this.sessionOptions.repoRoot,
+            meta: request.workerMeta,
+            workerSessions: this.sessionOptions.workerSessions,
+          })
+        : request.cwd;
+      const spawnCwd = resolvedCwd ?? scratchDir;
+
       await fs.writeFile(schemaPath, jsonSchema, "utf8");
 
       const args = [
@@ -57,13 +99,16 @@ export class AgyCliProvider implements ModelProvider {
         effort,
         "--json-schema",
         schemaPath,
+        ...(usedEphemeralFlag ? ["--ephemeral"] : []),
       ];
 
       const execResult = await this.runner("agy", args, {
-        cwd: scratchDir,
+        cwd: spawnCwd,
         stdin: prompt,
         env: buildWorkerSubprocessEnv(request.env),
       });
+
+      conversationId = extractAgyConversationId(execResult.stdout);
 
       if (execResult.exitCode !== 0) {
         throw new Error(
@@ -84,6 +129,17 @@ export class AgyCliProvider implements ModelProvider {
         rawText,
       };
     } finally {
+      if (!keepSessions && conversationId && !usedEphemeralFlag) {
+        try {
+          await cleanupAgySession(conversationId, {
+            runner: this.runner,
+            timeoutMs: this.sessionOptions.workerSessions?.cleanupTimeoutMs,
+            env: envForSession,
+          });
+        } catch {
+          // Never mask worker result or error
+        }
+      }
       await fs.rm(scratchDir, { recursive: true, force: true });
     }
   }

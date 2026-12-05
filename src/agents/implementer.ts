@@ -42,6 +42,9 @@ export interface ImplementOptions {
   allowedOwnedPaths?: string[];
   memoryContext?: string;
   symbolEdgeContext?: string;
+  runId?: string;
+  stepId?: string;
+  isolateCwd?: boolean;
 }
 
 const IMPLEMENTER_SYSTEM_PROMPT = `
@@ -95,6 +98,13 @@ export async function createImplementation(
     schemaName: "implementation_result",
     schema: ImplementationResultSchema,
     effort: options.effort,
+    cwd: repository.root,
+    workerMeta: {
+      role: "implementer",
+      runId: options.runId,
+      stepId: options.stepId ?? options.stepContext?.activeStep.id,
+      isolateCwd: options.isolateCwd ?? false,
+    },
     systemPrompt: IMPLEMENTER_SYSTEM_PROMPT,
     userPrompt: `
 ORIGINAL TASK:

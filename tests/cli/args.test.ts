@@ -21,7 +21,16 @@ test("parseCliArgs handles setup, init, sync, help, and status commands", () => 
     force: true,
     globalHosts: true,
   });
-  assert.deepEqual(parseCliArgs(["init"]), { command: "init" });
+  assert.deepEqual(parseCliArgs(["init"]), {
+    command: "init",
+    force: false,
+    globalHosts: false,
+  });
+  assert.deepEqual(parseCliArgs(["init", "--force", "--global-hosts"]), {
+    command: "init",
+    force: true,
+    globalHosts: true,
+  });
   assert.deepEqual(parseCliArgs(["sync"]), {
     command: "sync",
     force: false,
@@ -161,6 +170,7 @@ test("parseCliArgs rejects invalid combinations, missing arguments, and unknown 
   assert.throws(() => parseCliArgs(["resume"]), /runId/);
   assert.throws(() => parseCliArgs(["run", "--unknown"]), /Unknown flag/);
   assert.throws(() => parseCliArgs(["setup", "--unknown"]), /Unknown flag for setup/);
+  assert.throws(() => parseCliArgs(["init", "--unknown"]), /Unknown flag for init/);
   assert.throws(() => parseCliArgs(["sync", "--global-hosts"]), /Unknown flag for sync/);
 });
 

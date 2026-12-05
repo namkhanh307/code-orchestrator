@@ -47,6 +47,11 @@ export async function createClarificationQuestions(
   const result = await provider.generateStructured({
     schemaName: "clarification_round",
     schema: ClarificationRoundSchema,
+    cwd: repository.root,
+    workerMeta: {
+      role: "planner",
+      isolateCwd: true,
+    },
 
     systemPrompt: `
 You are a senior software architect conducting a brief pre-implementation clarification pass.
@@ -111,6 +116,11 @@ export async function createPlan(
   const result = await provider.generateStructured({
     schemaName: "task_plan",
     schema: TaskPlanSchema,
+    cwd: repository.root,
+    workerMeta: {
+      role: "planner",
+      isolateCwd: true,
+    },
 
     systemPrompt: `
 You are the planning agent in a coding workflow.

@@ -11,15 +11,26 @@ import {
 import type {
   ModelProvider,
   ProviderResult,
+  ProviderSessionOptions,
   ReasoningEffort,
   StructuredGenerationRequest,
 } from "./provider.js";
+import {
+  cleanupCopilotSession,
+  extractCopilotSessionId,
+  formatWorkerPrompt,
+  resolveWorkerCwd,
+  shouldKeepWorkerSessions,
+} from "./session-cleanup.js";
+
+export type { ProviderSessionOptions } from "./provider.js";
 
 export class CopilotCliProvider implements ModelProvider {
   public constructor(
     private readonly model: string,
     private readonly defaultEffort: ReasoningEffort = "medium",
     private readonly runner: CliRunner = defaultCliRunner,
+    private readonly sessionOptions: ProviderSessionOptions = {},
   ) {}
 
   public async generateStructured<TSchema extends z.ZodType>(
@@ -27,22 +38,30 @@ export class CopilotCliProvider implements ModelProvider {
   ): Promise<ProviderResult<z.infer<TSchema>>> {
     const jsonSchema = JSON.stringify(toJSONSchema(request.schema), null, 2);
     const effort = request.effort ?? this.defaultEffort;
+    const envForSession = request.env ?? process.env;
+    const keepSessions = shouldKeepWorkerSessions(
+      this.sessionOptions.workerSessions,
+      envForSession,
+    );
 
-    const prompt = [
-      "IMPORTANT: Respond ONLY with valid JSON matching the requested schema. Do not invoke any file, shell, browser, or web tools.",
-      "",
-      "SYSTEM INSTRUCTIONS:",
-      request.systemPrompt,
-      "",
-      `REASONING EFFORT TARGET: ${effort}`,
-      "",
-      "OUTPUT CONTRACT:",
-      `Return ONLY valid JSON matching this JSON Schema for ${request.schemaName} (no markdown commentary):`,
-      jsonSchema,
-      "",
-      "USER REQUEST:",
-      request.userPrompt,
-    ].join("\n");
+    const prompt = formatWorkerPrompt(
+      [
+        "IMPORTANT: Respond ONLY with valid JSON matching the requested schema. Do not invoke any file, shell, browser, or web tools.",
+        "",
+        "SYSTEM INSTRUCTIONS:",
+        request.systemPrompt,
+        "",
+        `REASONING EFFORT TARGET: ${effort}`,
+        "",
+        "OUTPUT CONTRACT:",
+        `Return ONLY valid JSON matching this JSON Schema for ${request.schemaName} (no markdown commentary):`,
+        jsonSchema,
+        "",
+        "USER REQUEST:",
+        request.userPrompt,
+      ].join("\n"),
+      request.workerMeta,
+    );
 
     const args = [
       "-p",
@@ -56,12 +75,25 @@ export class CopilotCliProvider implements ModelProvider {
     const scratchDir = await fs.mkdtemp(
       path.join(os.tmpdir(), "code-orch-copilot-"),
     );
+    let sessionId: string | undefined;
 
     try {
+      const resolvedCwd = this.sessionOptions.repoRoot
+        ? await resolveWorkerCwd({
+            requestedCwd: request.cwd,
+            repoRoot: this.sessionOptions.repoRoot,
+            meta: request.workerMeta,
+            workerSessions: this.sessionOptions.workerSessions,
+          })
+        : request.cwd;
+      const spawnCwd = resolvedCwd ?? scratchDir;
+
       const execResult = await this.runner("copilot", args, {
-        cwd: scratchDir,
+        cwd: spawnCwd,
         env: buildWorkerSubprocessEnv(request.env),
       });
+
+      sessionId = extractCopilotSessionId(execResult.stdout);
 
       if (execResult.exitCode !== 0) {
         throw new Error(
@@ -84,6 +116,15 @@ export class CopilotCliProvider implements ModelProvider {
         rawText,
       };
     } finally {
+      if (!keepSessions && sessionId) {
+        try {
+          await cleanupCopilotSession(sessionId, {
+            env: envForSession,
+          });
+        } catch {
+          // Never mask worker result or error
+        }
+      }
       await fs.rm(scratchDir, { recursive: true, force: true });
     }
   }

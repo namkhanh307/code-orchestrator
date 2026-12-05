@@ -45,7 +45,7 @@ import {
 const USAGE = `
 Usage:
   code-orchestrator setup [--force] [--global-hosts] Initialize ~/.code-orchestrator/ home
-  code-orchestrator init                             Initialize current project (.skills, .code-orchestrator, AGENTS.md)
+  code-orchestrator init [--force] [--global-hosts]  Initialize project & install global host skills (Antigravity, Copilot)
   code-orchestrator sync [--force]                   Sync updated skills & hooks from ~/.code-orchestrator/
   code-orchestrator investigate "<question>" [options] Read-only codebase investigation (--path, --symbol, --json, --save-spec)
   code-orchestrator plan "<goal>" [--headless]       Interactively clarify and create an execution plan
@@ -123,11 +123,17 @@ export async function runCli(
   }
 
   if (parsed.command === "init") {
-    const result = await runInit(process.cwd());
+    const result = await runInit(process.cwd(), {
+      force: parsed.force,
+      globalHosts: parsed.globalHosts,
+    });
     log(`Initialized project at ${result.projectRoot}`);
     log(
       `Copied ${result.skillsCopied.length} skill(s), ${result.hooksCopied.length} hook(s).`,
     );
+    if (result.syncedHostSkillDirs.length > 0) {
+      log(`Synced host skills: ${result.syncedHostSkillDirs.join(", ")}`);
+    }
     return 0;
   }
 

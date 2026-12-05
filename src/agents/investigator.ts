@@ -68,12 +68,22 @@ ${symbolSection}${memorySection}${skillsSection}
 ${repositorySection}
 `.trim();
 
+  const cwd =
+    typeof input.repositoryContext === "string"
+      ? undefined
+      : input.repositoryContext.root;
+
   const result = await withOptionalTimeout(
     input.provider.generateStructured({
       schemaName: "investigation_report",
       schema: InvestigationReportSchema,
       systemPrompt: INVESTIGATOR_SYSTEM_PROMPT,
       userPrompt,
+      ...(cwd !== undefined ? { cwd } : {}),
+      workerMeta: {
+        role: "investigator",
+        isolateCwd: true,
+      },
       ...(input.effort !== undefined ? { effort: input.effort } : {}),
     }),
     input.timeoutMs,

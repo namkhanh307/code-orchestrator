@@ -51,6 +51,10 @@ export async function ensureGlobalHome(
     path.join(homeDir, "config.json"),
   );
 
+  const effectiveSyncGlobalHostSkills =
+    options.syncGlobalHostSkills ??
+    (await readSyncGlobalHostSkillsSetting(path.join(homeDir, "config.json")));
+
   await copyFileIfMissing(
     path.join(templatesDir, "workflow.json"),
     path.join(homeDir, "workflows", "coding.json"),
@@ -71,7 +75,10 @@ export async function ensureGlobalHome(
     { overwriteExisting: force },
   );
 
-  const targetHostDirs = resolveHostSkillDirs(options);
+  const targetHostDirs = resolveHostSkillDirs({
+    ...options,
+    syncGlobalHostSkills: effectiveSyncGlobalHostSkills,
+  });
   const syncedHostSkillDirs: string[] = [];
 
   for (const hostDir of targetHostDirs) {
@@ -124,6 +131,29 @@ function resolveHostSkillDirs(options: SetupOptions): string[] {
   return getGlobalHostSkillDirs({
     includeMissingParents: Boolean(options.globalHosts),
   });
+}
+
+async function readSyncGlobalHostSkillsSetting(
+  configPath: string,
+): Promise<boolean> {
+  try {
+    const raw = await fs.readFile(configPath, "utf8");
+    const parsed = JSON.parse(raw) as { syncGlobalHostSkills?: unknown };
+    if (typeof parsed?.syncGlobalHostSkills === "boolean") {
+      return parsed.syncGlobalHostSkills;
+    }
+    return true;
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return true;
+    }
+    throw error;
+  }
 }
 
 async function syncSkillDirectory(

@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 import util from "node:util";
 
 import { parseCliArgs } from "./cli/args.js";
+import { deinitProject, type DeinitResult } from "./cli/deinit.js";
 import { initProject } from "./cli/init.js";
 import { ensureGlobalHome } from "./cli/setup.js";
 import { syncProject } from "./cli/sync.js";
+import { uninstallGlobal, type UninstallResult } from "./cli/uninstall.js";
 import { loadConfig } from "./config.js";
 import { loadRunState } from "./execution/run-store.js";
 import type { StepExecutionResult } from "./execution/step-executor.js";
@@ -47,6 +49,8 @@ Usage:
   code-orchestrator setup [--force] [--global-hosts] Initialize ~/.code-orchestrator/ home
   code-orchestrator init [--force] [--global-hosts]  Initialize project & install global host skills (Antigravity, Copilot)
   code-orchestrator sync [--force]                   Sync updated skills & hooks from ~/.code-orchestrator/
+  code-orchestrator deinit [--dry-run] [--yes] [--force]     Remove code-orchestrator files from current project
+  code-orchestrator uninstall [--dry-run] [--yes] [--keep-package] Remove ~/.code-orchestrator/, host skills, and global npm package
   code-orchestrator investigate "<question>" [options] Read-only codebase investigation (--path, --symbol, --json, --save-spec)
   code-orchestrator plan "<goal>" [--headless]       Interactively clarify and create an execution plan
   code-orchestrator plan --spec <file.md> [--headless] Compile a Markdown spec into an execution plan
@@ -68,6 +72,9 @@ export interface CliDependencies {
   ensureGlobalHome?: typeof ensureGlobalHome;
   initProject?: typeof initProject;
   syncProject?: typeof syncProject;
+  deinitProject?: typeof deinitProject;
+  uninstallGlobal?: typeof uninstallGlobal;
+  createPromptIO?: typeof createTerminalPromptIO;
   runPlanCommandHeadless?: typeof runPlanCommandHeadless;
   runInvestigation?: typeof runInvestigation;
   log?: (text: string) => void;
@@ -81,6 +88,9 @@ export async function runCli(
   const setupHome = deps.ensureGlobalHome ?? ensureGlobalHome;
   const runInit = deps.initProject ?? initProject;
   const runSync = deps.syncProject ?? syncProject;
+  const runDeinit = deps.deinitProject ?? deinitProject;
+  const runUninstall = deps.uninstallGlobal ?? uninstallGlobal;
+  const createPrompt = deps.createPromptIO ?? createTerminalPromptIO;
   const runHeadless = deps.runPlanCommandHeadless ?? runPlanCommandHeadless;
   const investigate = deps.runInvestigation ?? runInvestigation;
   const log = deps.log ?? ((text: string) => console.log(text));
@@ -152,6 +162,112 @@ export async function runCli(
     }
     if (result.syncedHostSkillDirs.length > 0) {
       log(`Synced host skills: ${result.syncedHostSkillDirs.join(", ")}`);
+    }
+    return 0;
+  }
+
+  if (parsed.command === "deinit") {
+    const projectRoot = process.cwd();
+    const preview = await runDeinit(projectRoot, {
+      dryRun: true,
+      force: parsed.force,
+    });
+
+    if (preview.nothingToRemove) {
+      log(
+        `Nothing to remove: no code-orchestrator project files found at ${preview.projectRoot}`,
+      );
+      if (preview.skillsSkipped.length > 0) {
+        log(
+          `Skipped locally modified skill(s): ${preview.skillsSkipped.join(", ")} (pass --force to remove)`,
+        );
+      }
+      if (preview.skillsPreserved.length > 0) {
+        log(
+          `Preserved project-only skill(s): ${preview.skillsPreserved.join(", ")}`,
+        );
+      }
+      return 0;
+    }
+
+    for (const line of formatDeinitSummary(preview, true)) {
+      log(line);
+    }
+
+    if (parsed.dryRun) {
+      log("Dry run complete. No files were modified.");
+      return 0;
+    }
+
+    if (!parsed.yes) {
+      const confirmed = await confirmDestructiveAction(
+        createPrompt,
+        "Proceed with removing these project orchestrator files?",
+      );
+      if (!confirmed) {
+        log("Deinit aborted.");
+        return 3;
+      }
+    }
+
+    const result = await runDeinit(projectRoot, {
+      dryRun: false,
+      force: parsed.force,
+    });
+    for (const line of formatDeinitSummary(result, false)) {
+      log(line);
+    }
+    return 0;
+  }
+
+  if (parsed.command === "uninstall") {
+    const preview = await runUninstall({
+      dryRun: true,
+      keepPackage: parsed.keepPackage,
+    });
+
+    if (preview.nothingToRemove) {
+      log("Nothing to remove: no global code-orchestrator installation found.");
+      return 0;
+    }
+
+    for (const line of formatUninstallSummary(preview, true)) {
+      log(line);
+    }
+
+    if (parsed.dryRun) {
+      log("Dry run complete. No files were modified.");
+      return 0;
+    }
+
+    if (!parsed.yes) {
+      const confirmed = await confirmDestructiveAction(
+        createPrompt,
+        "Proceed with uninstalling code-orchestrator globally?",
+      );
+      if (!confirmed) {
+        log("Uninstall aborted.");
+        return 3;
+      }
+    }
+
+    const result = await runUninstall({
+      dryRun: false,
+      keepPackage: parsed.keepPackage,
+    });
+    for (const line of formatUninstallSummary(result, false)) {
+      log(line);
+    }
+    log(
+      "Note: Per-project files were left untouched. Run `code-orchestrator deinit` inside repositories if needed.",
+    );
+
+    if (result.packageUninstallStatus === "failed") {
+      errorLog(
+        `Failed to uninstall global npm package "${result.packageName}": ${result.packageUninstallDetail ?? "unknown error"}`,
+      );
+      errorLog(`Run manually: npm uninstall -g ${result.packageName}`);
+      return 1;
     }
     return 0;
   }
@@ -498,6 +614,105 @@ async function withConsoleStdoutToStderr<T>(
     console.debug = originalDebug;
     console.warn = originalWarn;
   }
+}
+
+async function confirmDestructiveAction(
+  createPrompt: typeof createTerminalPromptIO,
+  prompt: string,
+): Promise<boolean> {
+  const io = createPrompt();
+  try {
+    if (!io.isInteractive) {
+      throw new Error(
+        "Confirmation required in non-interactive mode. Re-run with --yes (or --dry-run to preview).",
+      );
+    }
+    const choice = await io.askChoice(prompt, ["yes", "no"] as const, "no");
+    return choice === "yes";
+  } finally {
+    io.close?.();
+  }
+}
+
+function formatDeinitSummary(result: DeinitResult, isPreview: boolean): string[] {
+  const lines: string[] = [
+    isPreview
+      ? `Planned project deinit at ${result.projectRoot}:`
+      : `Deinitialized project at ${result.projectRoot}:`,
+  ];
+
+  if (result.removedPaths.length > 0) {
+    lines.push(
+      `  ${isPreview ? "Will remove" : "Removed"}: ${result.removedPaths.join(", ")}`,
+    );
+  }
+  if (result.updatedPaths.length > 0) {
+    lines.push(
+      `  ${isPreview ? "Will update" : "Updated"}: ${result.updatedPaths.join(", ")}`,
+    );
+  }
+  if (result.skillsRemoved.length > 0) {
+    lines.push(
+      `  ${isPreview ? "Will remove skill(s)" : "Removed skill(s)"}: ${result.skillsRemoved.join(", ")}`,
+    );
+  }
+  if (result.worktreesRemoved.length > 0) {
+    lines.push(
+      `  ${isPreview ? "Will clean worktree(s)" : "Cleaned worktree(s)"}: ${result.worktreesRemoved.join(", ")}`,
+    );
+  }
+  if (result.gitignoreEntriesRemoved.length > 0) {
+    lines.push(
+      `  ${isPreview ? "Will remove .gitignore entries" : "Removed .gitignore entries"}: ${result.gitignoreEntriesRemoved.join(", ")}`,
+    );
+  }
+  if (result.skillsSkipped.length > 0) {
+    lines.push(
+      `  Skipped locally modified skill(s): ${result.skillsSkipped.join(", ")} (pass --force to remove)`,
+    );
+  }
+  if (result.skillsPreserved.length > 0) {
+    lines.push(
+      `  Preserved project-only skill(s): ${result.skillsPreserved.join(", ")}`,
+    );
+  }
+  return lines;
+}
+
+function formatUninstallSummary(
+  result: UninstallResult,
+  isPreview: boolean,
+): string[] {
+  const lines: string[] = [
+    isPreview
+      ? "Planned global uninstall:"
+      : "Global uninstall summary:",
+  ];
+
+  if (result.globalHomeRemoved) {
+    lines.push(
+      `  ${isPreview ? "Will remove" : "Removed"} global home: ${result.homeDir}`,
+    );
+  }
+  if (result.removedHostSkills.length > 0) {
+    lines.push(
+      `  ${isPreview ? "Will remove" : "Removed"} host skill(s): ${result.removedHostSkills.map((item) => item.skillPath).join(", ")}`,
+    );
+  }
+  if (result.packageUninstallStatus === "planned") {
+    lines.push(
+      `  Will run: npm uninstall -g ${result.packageName}`,
+    );
+  } else if (result.packageUninstallStatus === "removed") {
+    lines.push(
+      `  Uninstalled global npm package: ${result.packageName}`,
+    );
+  } else if (result.packageUninstallStatus === "skipped") {
+    lines.push(
+      `  Kept global npm package (--keep-package): ${result.packageName}`,
+    );
+  }
+  return lines;
 }
 
 function formatInvestigationReport(result: RunInvestigationResult): string {

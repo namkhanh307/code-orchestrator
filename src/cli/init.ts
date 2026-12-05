@@ -185,13 +185,17 @@ function extractSessionEntrySection(content: string): string | undefined {
   return section.trimEnd();
 }
 
+export const PROJECT_ROOT_GITIGNORE_ENTRIES = [
+  ".worktrees/",
+  ".code-orchestrator/runs/",
+  ".code-orchestrator/garf-index.json",
+  ".code-orchestrator/worker-cwd/",
+] as const;
+
 export async function ensureProjectGitignores(projectRoot: string): Promise<void> {
   const rootGitignorePath = path.join(projectRoot, ".gitignore");
   await ensureGitignoreEntries(rootGitignorePath, [
-    ".worktrees/",
-    ".code-orchestrator/runs/",
-    ".code-orchestrator/garf-index.json",
-    ".code-orchestrator/worker-cwd/",
+    ...PROJECT_ROOT_GITIGNORE_ENTRIES,
   ]);
 
   const orchGitignorePath = path.join(

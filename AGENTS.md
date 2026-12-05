@@ -17,6 +17,7 @@ Guidance for AI coding agents working in this repository.
 - **Source-Backed Memory:** `npm run dev -- memory query "<topic>"`, `npm run dev -- memory learn --domain <id> --id <id> --summary "..." --source <file>`, and `npm run dev -- memory verify`
 - **Bounded Source & Garf Context:** `npm run dev -- context --symbol <name> [--auto-index]` and `npm run dev -- context --path <file> --start <n> --end <m>`
 - **Role-Aware Skills:** `npm run dev -- skills list [--role conductor|planner|implementer|reviewer] [--json]`
+- **Project & Global Teardown:** `npm run dev -- deinit [--dry-run] [--yes] [--force]` (reverse of `init`) and `npm run dev -- uninstall [--dry-run] [--yes] [--keep-package]` (reverse of `setup`)
 
 Always run `npm run typecheck` and `npm test` after making code changes.
 

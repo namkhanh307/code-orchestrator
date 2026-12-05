@@ -130,7 +130,16 @@ code-orchestrator skills list [--role conductor|planner|implementer|reviewer] [-
 ## Updating & Uninstalling
 
 - **Update:** Re-run `npm install -g` with the newer release URL or `#vX.Y.Z` tag.
-- **Uninstall:** `npm uninstall -g coding-orchestrator` (optionally remove `~/.code-orchestrator/`).
+- **Remove from a project (reverse of `init`):**
+  ```bash
+  code-orchestrator deinit [--dry-run] [--yes] [--force]
+  ```
+  Removes `.code-orchestrator/`, `.worktrees/`, unmodified managed skills in `.skills/`, the `## Session Entry Protocol` section in `AGENTS.md`, and orchestrator `.gitignore` entries while preserving project-only skills and unrelated files. Pass `--force` to also remove locally modified managed skills.
+- **Uninstall globally (reverse of `setup`):**
+  ```bash
+  code-orchestrator uninstall [--dry-run] [--yes] [--keep-package]
+  ```
+  Removes `~/.code-orchestrator/`, removes `investigate`, `plan-task`, and `run-task` from detected Antigravity/Copilot global skill directories, and runs `npm uninstall -g coding-orchestrator` (skip with `--keep-package`). Use `--dry-run` to preview or `--yes` (`-y`) to skip interactive confirmation.
 
 ---
 

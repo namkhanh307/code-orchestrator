@@ -6,6 +6,13 @@ export type ParsedCliCommand =
   | { command: "setup"; force: boolean; globalHosts: boolean }
   | { command: "init"; force: boolean; globalHosts: boolean }
   | { command: "sync"; force: boolean }
+  | { command: "deinit"; yes: boolean; dryRun: boolean; force: boolean }
+  | {
+      command: "uninstall";
+      yes: boolean;
+      dryRun: boolean;
+      keepPackage: boolean;
+    }
   | { command: "plan"; goal?: string; specPath?: string; headless: boolean }
   | {
       command: "run";
@@ -135,6 +142,44 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
       }
     }
     return { command: "sync", force };
+  }
+
+  if (head === "deinit") {
+    let yes = false;
+    let dryRun = false;
+    let force = false;
+    for (let i = 1; i < argv.length; i++) {
+      const token = argv[i]!;
+      if (token === "--yes" || token === "-y") {
+        yes = true;
+      } else if (token === "--dry-run") {
+        dryRun = true;
+      } else if (token === "--force") {
+        force = true;
+      } else {
+        throw new Error(`Unknown flag for deinit: ${token}`);
+      }
+    }
+    return { command: "deinit", yes, dryRun, force };
+  }
+
+  if (head === "uninstall") {
+    let yes = false;
+    let dryRun = false;
+    let keepPackage = false;
+    for (let i = 1; i < argv.length; i++) {
+      const token = argv[i]!;
+      if (token === "--yes" || token === "-y") {
+        yes = true;
+      } else if (token === "--dry-run") {
+        dryRun = true;
+      } else if (token === "--keep-package") {
+        keepPackage = true;
+      } else {
+        throw new Error(`Unknown flag for uninstall: ${token}`);
+      }
+    }
+    return { command: "uninstall", yes, dryRun, keepPackage };
   }
 
   if (head === "status") {

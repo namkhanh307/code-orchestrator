@@ -37,3 +37,4 @@ coverage/
 .code-orchestrator/memory.json
 .code-orchestrator/runs/
 .code-orchestrator/garf-index.json
+.code-orchestrator/worker-cwd/

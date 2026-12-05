@@ -39,6 +39,45 @@ test("parseCliArgs handles setup, init, sync, help, and status commands", () => 
     command: "sync",
     force: true,
   });
+  assert.deepEqual(parseCliArgs(["deinit"]), {
+    command: "deinit",
+    yes: false,
+    dryRun: false,
+    force: false,
+  });
+  assert.deepEqual(parseCliArgs(["deinit", "--dry-run", "--yes", "--force"]), {
+    command: "deinit",
+    yes: true,
+    dryRun: true,
+    force: true,
+  });
+  assert.deepEqual(parseCliArgs(["deinit", "-y"]), {
+    command: "deinit",
+    yes: true,
+    dryRun: false,
+    force: false,
+  });
+  assert.deepEqual(parseCliArgs(["uninstall"]), {
+    command: "uninstall",
+    yes: false,
+    dryRun: false,
+    keepPackage: false,
+  });
+  assert.deepEqual(
+    parseCliArgs(["uninstall", "--dry-run", "--yes", "--keep-package"]),
+    {
+      command: "uninstall",
+      yes: true,
+      dryRun: true,
+      keepPackage: true,
+    },
+  );
+  assert.deepEqual(parseCliArgs(["uninstall", "-y"]), {
+    command: "uninstall",
+    yes: true,
+    dryRun: false,
+    keepPackage: false,
+  });
   assert.deepEqual(parseCliArgs(["status"]), {
     command: "status",
     runId: undefined,
@@ -172,6 +211,10 @@ test("parseCliArgs rejects invalid combinations, missing arguments, and unknown 
   assert.throws(() => parseCliArgs(["setup", "--unknown"]), /Unknown flag for setup/);
   assert.throws(() => parseCliArgs(["init", "--unknown"]), /Unknown flag for init/);
   assert.throws(() => parseCliArgs(["sync", "--global-hosts"]), /Unknown flag for sync/);
+  assert.throws(() => parseCliArgs(["deinit", "--unknown"]), /Unknown flag for deinit/);
+  assert.throws(() => parseCliArgs(["deinit", "--keep-package"]), /Unknown flag for deinit/);
+  assert.throws(() => parseCliArgs(["uninstall", "--unknown"]), /Unknown flag for uninstall/);
+  assert.throws(() => parseCliArgs(["uninstall", "--force"]), /Unknown flag for uninstall/);
 });
 
 test("parseCliArgs handles memory query, learn, and verify commands", () => {

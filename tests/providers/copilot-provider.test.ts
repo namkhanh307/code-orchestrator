@@ -16,12 +16,14 @@ const ReviewSchema = z.object({
 test("CopilotCliProvider runs in isolated cwd without --allow-all-tools and propagates recursion depth", async () => {
   let capturedCommand = "";
   let capturedArgs: string[] = [];
+  let capturedStdin = "";
   let capturedCwd = "";
   let capturedDepth: string | undefined;
 
   const mockRunner: CliRunner = async (command, args, options) => {
     capturedCommand = command;
     capturedArgs = args;
+    capturedStdin = options?.stdin ?? "";
     capturedCwd = options?.cwd ?? "";
     capturedDepth = options?.env?.CODE_ORCHESTRATOR_DEPTH;
     return {
@@ -41,7 +43,8 @@ test("CopilotCliProvider runs in isolated cwd without --allow-all-tools and prop
   });
 
   assert.equal(capturedCommand, "copilot");
-  assert.ok(capturedArgs.includes("-p"));
+  assert.equal(capturedArgs.includes("-p"), false);
+  assert.equal(capturedArgs.includes("--prompt"), false);
   assert.ok(capturedArgs.includes("-s"));
   assert.ok(capturedArgs.includes("--model"));
   assert.ok(capturedArgs.includes("claude-sonnet-4.6"));
@@ -51,8 +54,7 @@ test("CopilotCliProvider runs in isolated cwd without --allow-all-tools and prop
   assert.ok(capturedCwd.length > 0);
   await assert.rejects(() => fs.access(capturedCwd));
 
-  const promptArg = capturedArgs[capturedArgs.indexOf("-p") + 1] ?? "";
-  assert.match(promptArg, /Do not invoke any file, shell, browser, or web tools/);
+  assert.match(capturedStdin, /Do not invoke any file, shell, browser, or web tools/);
 
   assert.equal(result.provider, "copilot");
   assert.deepEqual(result.output, {
@@ -196,9 +198,9 @@ test("CopilotCliProvider wraps prompt with workerMeta and routes cwd via resolve
   const capturedCwds: string[] = [];
   let capturedPrompt = "";
 
-  const mockRunner: CliRunner = async (_cmd, args, options) => {
+  const mockRunner: CliRunner = async (_cmd, _args, options) => {
     capturedCwds.push(options?.cwd ?? "");
-    capturedPrompt = args[args.indexOf("-p") + 1] ?? "";
+    capturedPrompt = options?.stdin ?? "";
     return {
       exitCode: 0,
       stdout: JSON.stringify({ decision: "approve", summary: "Ok" }),
@@ -276,4 +278,34 @@ test("CopilotCliProvider does not mask worker result when cleanup encounters uns
     decision: "approve",
     summary: "Still succeeds",
   });
+});
+
+test("CopilotCliProvider delivers large prompts via stdin without passing prompt in CLI args", async () => {
+  let capturedArgs: string[] = [];
+  let capturedStdin = "";
+  const largePayload = "x".repeat(50_000);
+
+  const mockRunner: CliRunner = async (_cmd, args, options) => {
+    capturedArgs = args;
+    capturedStdin = options?.stdin ?? "";
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({ decision: "approve", summary: "Handled large prompt" }),
+      stderr: "",
+    };
+  };
+
+  const provider = new CopilotCliProvider("claude-sonnet-4.6", "medium", mockRunner);
+  const result = await provider.generateStructured({
+    schemaName: "code_review",
+    schema: ReviewSchema,
+    systemPrompt: "sys",
+    userPrompt: largePayload,
+  });
+
+  assert.equal(capturedArgs.includes("-p"), false);
+  assert.equal(capturedArgs.includes("--prompt"), false);
+  assert.ok(capturedArgs.join(" ").length < 256);
+  assert.ok(capturedStdin.includes(largePayload));
+  assert.equal(result.output.decision, "approve");
 });

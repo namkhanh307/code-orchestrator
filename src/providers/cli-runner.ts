@@ -84,6 +84,11 @@ export const defaultCliRunner: CliRunner = (command, args, options = {}) => {
       }
     });
 
+    child.stdin.on("error", () => {
+      // Ignore broken-pipe / EOF errors when child exits early or fails to spawn;
+      // child "error" or "close" handlers settle the promise.
+    });
+
     if (options.stdin !== undefined) {
       child.stdin.write(options.stdin);
     }

@@ -64,8 +64,6 @@ export class CopilotCliProvider implements ModelProvider {
     );
 
     const args = [
-      "-p",
-      prompt,
       "-s",
       "--model",
       this.model,
@@ -90,6 +88,7 @@ export class CopilotCliProvider implements ModelProvider {
 
       const execResult = await this.runner("copilot", args, {
         cwd: spawnCwd,
+        stdin: prompt,
         env: buildWorkerSubprocessEnv(request.env),
       });
 

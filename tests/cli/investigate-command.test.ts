@@ -8,7 +8,10 @@ import { parseCliArgs } from "../../src/cli/args.js";
 import { ensureGlobalHome } from "../../src/cli/setup.js";
 import type { OrchestratorConfig } from "../../src/config.js";
 import { runCli } from "../../src/index.js";
-import { runInvestigation } from "../../src/orchestrator.js";
+import {
+  extractPathHintsFromQuestion,
+  runInvestigation,
+} from "../../src/orchestrator.js";
 import type { ModelProvider } from "../../src/providers/provider.js";
 import type { InvestigationReport } from "../../src/schemas/investigation.js";
 
@@ -224,6 +227,97 @@ describe("investigate CLI command", () => {
       assert.match(investigateSkill, /name:\s*co-investigate/);
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("extractPathHintsFromQuestion normalizes relative, Windows backslash, and in-repo absolute paths while ignoring URLs and out-of-repo paths", () => {
+    assert.deepEqual(
+      extractPathHintsFromQuestion("How does src/sample.ts work?"),
+      ["src/sample.ts"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion("Check docs\\features\\ui"),
+      ["docs/features/ui"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "investigate what should we add to the contract ui d:\\EEP\\Nex.EEP-knvn-refactor-ui\\docs\\features\\ui",
+        "D:\\EEP\\Nex.EEP-knvn-refactor-ui",
+      ),
+      ["docs/features/ui"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "inspect /tmp/repo/docs/features/ui/",
+        "/tmp/repo",
+      ),
+      ["docs/features/ui"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "compare https://example.com/a/b with C:\\other\\repo\\file.ts and /outside/file.ts",
+        "D:\\EEP\\Nex.EEP-knvn-refactor-ui",
+      ),
+      [],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "compare https://example.com/a/b with /outside/file.ts",
+        "/tmp/repo",
+      ),
+      [],
+    );
+  });
+
+  it("scopes repository context when investigation question contains an absolute path inside repoRoot", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "investigate-scope-"));
+    try {
+      await fs.mkdir(path.join(tmpDir, "docs", "features", "ui"), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(tmpDir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, "docs", "features", "ui", "contract-ui.md"),
+        "# Contract UI Spec\nFOCUSED_UI_CONTRACT_MARKER\n",
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(tmpDir, "src", "unrelated.ts"),
+        "export const unrelatedMarker = 'UNRELATED_BODY_MARKER';\n",
+        "utf8",
+      );
+
+      let capturedUserPrompt = "";
+      const report = makeSampleReport();
+      const mockProvider = {
+        generateStructured: async (
+          req: Parameters<ModelProvider["generateStructured"]>[0],
+        ) => {
+          capturedUserPrompt = req.userPrompt;
+          return {
+            output: report,
+            rawText: JSON.stringify(report),
+          };
+        },
+      } as unknown as ModelProvider;
+
+      const targetAbsolutePath = path.join(tmpDir, "docs", "features", "ui");
+      await runInvestigation({
+        repoRoot: tmpDir,
+        question: `investigate what should we add to the contract ui ${targetAbsolutePath}`,
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+
+      assert.ok(capturedUserPrompt.includes("FOCUSED_UI_CONTRACT_MARKER"));
+      assert.equal(capturedUserPrompt.includes("UNRELATED_BODY_MARKER"), false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

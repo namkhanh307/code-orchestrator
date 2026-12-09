@@ -279,10 +279,15 @@ export async function runInvestigation(
       workerSessions: config.workerSessions,
     });
 
-  const targetPaths = options.paths ?? [];
+  const targetPaths = (options.paths ?? []).map(
+    (item) => normalizeFocusPath(item, repoRoot) ?? item,
+  );
   const targetSymbols = options.symbols ?? [];
   const focusPaths = Array.from(
-    new Set([...targetPaths, ...extractPathHintsFromQuestion(options.question)]),
+    new Set([
+      ...targetPaths,
+      ...extractPathHintsFromQuestion(options.question, repoRoot),
+    ]),
   );
   const hasPathsOrSymbols = targetPaths.length > 0 || targetSymbols.length > 0;
 
@@ -424,12 +429,109 @@ function toWorkflowResult(
   };
 }
 
-function extractPathHintsFromQuestion(question: string): string[] {
-  const matches = question.match(/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+/g);
-  if (!matches) {
-    return [];
+/**
+ * Extracts repository-relative path hints from an investigation question,
+ * supporting relative POSIX/Windows paths as well as in-repo absolute paths.
+ */
+export function extractPathHintsFromQuestion(
+  question: string,
+  repoRoot?: string,
+): string[] {
+  const windowsAbsPattern = /^[A-Za-z]:(?:[\\/][A-Za-z0-9_.@-]+)+$/;
+  const posixAbsPattern = /^(?:\/[A-Za-z0-9_.@-]+)+$/;
+  const relativePattern = /^(?:\.[\\/])?[A-Za-z0-9_.@-]+(?:[\\/][A-Za-z0-9_.@-]+)+$/;
+
+  const hints: string[] = [];
+  for (const rawToken of question.split(/\s+/)) {
+    const cleaned = rawToken
+      .replace(/^[\s("'\[`<]+/, "")
+      .replace(/[\s)"'\]`>,.;:!?]+$/, "")
+      .replace(/[\\/]+$/, "");
+
+    if (!cleaned || cleaned.includes("://")) {
+      continue;
+    }
+
+    if (
+      !windowsAbsPattern.test(cleaned) &&
+      !posixAbsPattern.test(cleaned) &&
+      !relativePattern.test(cleaned)
+    ) {
+      continue;
+    }
+
+    const normalized = normalizeFocusPath(cleaned, repoRoot);
+    if (normalized) {
+      hints.push(normalized);
+    }
   }
-  return Array.from(new Set(matches.map((item) => item.replace(/[.,:;!?)]+$/, ""))));
+
+  return Array.from(new Set(hints));
+}
+
+/**
+ * Normalizes a relative or in-repo absolute path candidate into a
+ * forward-slash repository-relative path, returning `undefined` when outside
+ * `repoRoot` or invalid.
+ */
+function normalizeFocusPath(
+  candidate: string,
+  repoRoot?: string,
+): string | undefined {
+  const trimmed = candidate.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) {
+    return undefined;
+  }
+
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    if (!repoRoot || !/^[A-Za-z]:[\\/]/.test(repoRoot)) {
+      return undefined;
+    }
+    const rel = path.win32.relative(repoRoot, trimmed);
+    if (
+      !rel ||
+      rel === "." ||
+      rel === ".." ||
+      rel.startsWith("..\\") ||
+      rel.startsWith("../") ||
+      path.win32.isAbsolute(rel)
+    ) {
+      return undefined;
+    }
+    return rel.replace(/\\/g, "/").replace(/\/+$/, "");
+  }
+
+  if (trimmed.startsWith("/")) {
+    if (!repoRoot || !repoRoot.startsWith("/")) {
+      return undefined;
+    }
+    const rel = path.posix.relative(repoRoot, trimmed);
+    if (
+      !rel ||
+      rel === "." ||
+      rel === ".." ||
+      rel.startsWith("../") ||
+      path.posix.isAbsolute(rel)
+    ) {
+      return undefined;
+    }
+    return rel.replace(/\/+$/, "");
+  }
+
+  const normalized = trimmed
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
+  if (
+    !normalized ||
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("../")
+  ) {
+    return undefined;
+  }
+
+  return normalized;
 }
 
 function formatInvestigationReportMarkdown(report: InvestigationReport): string {

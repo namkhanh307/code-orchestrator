@@ -540,6 +540,8 @@ test("createPlan forbids zero-write discovery/verify steps and globs, and create
   const implSys = systemPrompts[1] ?? "";
   const implUser = userPrompts[1] ?? "";
   assert.match(implSys, /literal repository-relative file or directory path\(s\) to add via --allow-path/);
+  assert.match(implSys, /no interactive file-browsing.*inspection toggle|never ask the user to "enable repository inspection"/i);
+  assert.match(implSys, /never ask the user to .*enable repository inspection/i);
   assert.match(implUser, /DECLARED OWNED PATHS: none \(read-only step/);
   assert.match(implUser, /--allow-path without wildcards/);
 });

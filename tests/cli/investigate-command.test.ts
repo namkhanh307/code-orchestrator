@@ -14,6 +14,7 @@ import {
   runInvestigation,
 } from "../../src/orchestrator.js";
 import type { ModelProvider } from "../../src/providers/provider.js";
+import type { GarfRunner } from "../../src/repository/symbol-context.js";
 import type { InvestigationReport } from "../../src/schemas/investigation.js";
 
 function makeSampleReport(
@@ -286,6 +287,154 @@ describe("investigate CLI command", () => {
       ),
       [],
     );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "investigate on @client\\src\\shared\\ui\\app-search-bar\\app-search-bar.tsx if its search logic is on type or fire after click",
+      ),
+      ["client/src/shared/ui/app-search-bar/app-search-bar.tsx"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "check @client/src/shared/ui/app-search-bar/app-search-bar.tsx:10-45 and src/sample.ts#L1-L20 and src/sample.ts:12:4",
+      ),
+      [
+        "client/src/shared/ui/app-search-bar/app-search-bar.tsx",
+        "src/sample.ts",
+      ],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "inspect @D:\\EEP\\Nex.EEP-knvn-refactor-ui\\docs\\features\\ui",
+        "D:\\EEP\\Nex.EEP-knvn-refactor-ui",
+      ),
+      ["docs/features/ui"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "inspect @/tmp/repo/src/app.ts",
+        "/tmp/repo",
+      ),
+      ["src/app.ts"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion("inspect app/@modal/page.tsx"),
+      ["app/@modal/page.tsx"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
+        "check @~/.code-orchestrator/config.json and https://example.com:8080/a/b",
+      ),
+      [],
+    );
+  });
+
+  it("runInvestigation strips @ mentions, validates hints against disk, passes extracted hints to garf, and preserves literal @ dirs", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "investigate-at-hints-"));
+    try {
+      await fs.mkdir(
+        path.join(tmpDir, "client", "src", "shared", "ui", "app-search-bar"),
+        { recursive: true },
+      );
+      await fs.mkdir(path.join(tmpDir, "src"), { recursive: true });
+      await fs.mkdir(path.join(tmpDir, "@modal"), { recursive: true });
+
+      await fs.writeFile(
+        path.join(
+          tmpDir,
+          "client",
+          "src",
+          "shared",
+          "ui",
+          "app-search-bar",
+          "app-search-bar.tsx",
+        ),
+        "export function AppSearchBar() { return 'SEARCH_BAR_MARKER'; }\n",
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(tmpDir, "src", "unrelated.ts"),
+        "export const unrelatedMarker = 'UNRELATED_MARKER';\n",
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(tmpDir, "@modal", "page.tsx"),
+        "export const ModalPage = 'LITERAL_AT_DIR_MARKER';\n",
+        "utf8",
+      );
+
+      const prompts: string[] = [];
+      const garfCalls: string[][] = [];
+      const report = makeSampleReport();
+      const mockProvider = {
+        generateStructured: async (
+          req: Parameters<ModelProvider["generateStructured"]>[0],
+        ) => {
+          prompts.push(req.userPrompt);
+          return {
+            output: report,
+            rawText: JSON.stringify(report),
+          };
+        },
+      } as unknown as ModelProvider;
+
+      const mockGarfRunner: GarfRunner = async (args) => {
+        garfCalls.push(args);
+        return { exitCode: 0, stdout: '{"files":[]}', stderr: "" };
+      };
+
+      // 1. @path mention + non-existent slash prose (type/click) -> includes target file, excludes unrelated, invokes garf
+      await runInvestigation({
+        repoRoot: tmpDir,
+        question:
+          "investigate on @client\\src\\shared\\ui\\app-search-bar\\app-search-bar.tsx if its search logic is type/click",
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+        garfRunner: mockGarfRunner,
+      });
+
+      assert.match(prompts[0] ?? "", /SEARCH_BAR_MARKER/);
+      assert.equal((prompts[0] ?? "").includes("UNRELATED_MARKER"), false);
+      assert.ok(garfCalls.length > 0);
+      assert.ok(
+        (prompts[0] ?? "").includes("client/src/shared/ui/app-search-bar/app-search-bar.tsx"),
+      );
+
+      // 2. Explicit --path with @ prefix and :line suffix -> includes target file
+      await runInvestigation({
+        repoRoot: tmpDir,
+        question: "Does search fire on change?",
+        paths: ["@client\\src\\shared\\ui\\app-search-bar\\app-search-bar.tsx:1-25"],
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+      assert.match(prompts[1] ?? "", /SEARCH_BAR_MARKER/);
+
+      // 3. Only non-existent slash prose (read/write or @tanstack/react-query) -> drops invalid hints, falls back to repo files
+      await runInvestigation({
+        repoRoot: tmpDir,
+        question: "Does search support read/write or @tanstack/react-query?",
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+      assert.match(prompts[2] ?? "", /UNRELATED_MARKER/);
+
+      // 4. Literal @modal directory on disk -> preserves @modal/page.tsx
+      await runInvestigation({
+        repoRoot: tmpDir,
+        question: "check @modal/page.tsx",
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+      assert.match(prompts[3] ?? "", /LITERAL_AT_DIR_MARKER/);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("scopes repository context when investigation question contains an absolute path inside repoRoot", async () => {

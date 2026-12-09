@@ -10,9 +10,10 @@ STRICT RULE: Do NOT create, edit, delete, or format any repository source files.
 User input: $ARGUMENTS
 
 1. **Delegate Investigation to Isolated Subprocess:**
-   Run via terminal tool:
-   `code-orchestrator investigate $ARGUMENTS --json`
-   (If `$ARGUMENTS` does not already include `--json`, append `--json`.)
+   Build and run the command via terminal tool:
+   `code-orchestrator investigate "<question>" [--path "<repo-relative-path>"] [--symbol "<name>"] --json`
+   - **Always quote `<question>`** so shells (especially PowerShell) never treat `@path` mentions as `@` splatting or misparse punctuation/backslashes.
+   - If `$ARGUMENTS` contains `@path/to/file` (or `@path/to/file:line` / `#Lline`) mentions, strip any leading `@` and line suffix and pass each target file/directory via repeatable `--path "<repo-relative-path>"` (preserving any `--symbol` or `--save-spec` flags and always including `--json`).
    If the command exits non-zero or stdout is not valid JSON, report the error/output to the user and stop (for model/provider errors, direct the user to `roles.<role>.model` in `~/.code-orchestrator/config.json` (global) or `.code-orchestrator/workflow.json` (project override) — never `.github/copilot/settings.json`).
 
 2. **Present the Structured Report:**

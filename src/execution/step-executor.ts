@@ -410,19 +410,25 @@ async function driveExecutionLoop(input: {
           ? config.roles.implementer.retryEffort
           : config.roles.implementer.effort;
 
-      const focusPaths = [
+      const reviewFindingFiles =
+        repairContext?.previousReview?.findings
+          .map((f) => f.file)
+          .filter((file): file is string => Boolean(file)) ?? [];
+      const priorityPaths = [
         ...(step.ownedPaths ?? []),
         ...step.expectedFiles,
+        ...reviewFindingFiles,
+      ];
+      const focusPaths = [
+        ...priorityPaths,
         ...(step.contextFiles ?? []),
-        ...(repairContext?.previousReview?.findings
-          .map((f) => f.file)
-          .filter((file): file is string => Boolean(file)) ?? []),
       ];
 
       const [repoContext, stepEdgeContext] = await Promise.all([
         collectScopedRepositoryContext(runState.worktreePath, {
           maxCharacters: config.maxContextCharacters,
           focusPaths,
+          priorityPaths,
         }),
         collectStepSymbolEdgeContext(runState.worktreePath, {
           targetPaths: focusPaths,
@@ -785,19 +791,21 @@ async function runFinalBranchReview(input: {
   let lastReview: CodeReview = initialFinalReview;
 
   for (let attempt = 1; attempt <= config.maxRetries; attempt++) {
-    const planFocusPaths = plan.steps.flatMap((s) => [
+    const planPriorityPaths = plan.steps.flatMap((s) => [
       ...(s.ownedPaths ?? []),
       ...s.expectedFiles,
-      ...(s.contextFiles ?? []),
     ]);
+    const planContextPaths = plan.steps.flatMap((s) => s.contextFiles ?? []);
     const findingFiles = lastReview.findings
       .map((f) => f.file)
       .filter((file): file is string => Boolean(file));
+    const priorityPaths = [...findingFiles, ...planPriorityPaths];
     const repoContext = await collectScopedRepositoryContext(
       runState.worktreePath,
       {
         maxCharacters: config.maxContextCharacters,
-        focusPaths: [...planFocusPaths, ...findingFiles],
+        focusPaths: [...priorityPaths, ...planContextPaths],
+        priorityPaths,
       },
     );
     const effort =

@@ -1899,3 +1899,119 @@ test("resumePlanRun expands active step ownedPaths via allowPaths with --approve
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("executePlanRun prioritizes ownedPaths and expectedFiles (including dot-dirs and .sql) over broad contextFiles", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      await fs.mkdir(path.join(repoDir, ".code-orchestrator", "discovery"), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(repoDir, "client"), { recursive: true });
+      await fs.mkdir(path.join(repoDir, "database"), { recursive: true });
+
+      await fs.writeFile(
+        path.join(repoDir, ".code-orchestrator", "discovery", "evidence.md"),
+        "# Existing Discovery\nEXISTING_EVIDENCE_IN_PROMPT\n",
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(repoDir, "client", "README.md"),
+        `# Client README\n${"R".repeat(1500)}\n`,
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(repoDir, "client", "big1.tsx"),
+        `export const big1 = "${"C".repeat(1500)}";\n`,
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(repoDir, "client", "big2.tsx"),
+        `export const big2 = "${"D".repeat(1500)}";\n`,
+        "utf8",
+      );
+      await fs.writeFile(
+        path.join(repoDir, "database", "SeedDatabase.sql"),
+        "CREATE TABLE ContractItem (Id INT);\n",
+        "utf8",
+      );
+
+      await execFileAsync("git", ["add", "."], { cwd: repoDir });
+      await execFileAsync("git", ["commit", "-m", "add seed and client"], {
+        cwd: repoDir,
+      });
+
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Update discovery evidence with schema info",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "discover",
+              description: "Update evidence packet",
+              expectedFiles: [".code-orchestrator/discovery/evidence.md"],
+              ownedPaths: [".code-orchestrator/discovery"],
+              contextFiles: ["client", "database"],
+              acceptanceCriteria: ["Evidence packet updated"],
+              dependencies: [],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Update discovery evidence with schema info",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implPrompts: string[] = [];
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        return {
+          summary: "Updated evidence packet",
+          changes: [
+            {
+              operation: "update",
+              path: ".code-orchestrator/discovery/evidence.md",
+              content:
+                "# Existing Discovery\nEXISTING_EVIDENCE_IN_PROMPT\n- Added ContractItem\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      const reviewer = mockProvider(() => ({
+        decision: "approve",
+        summary: "Approved",
+        findings: [],
+        requirementCoverage: [
+          {
+            requirement: "Evidence packet updated",
+            satisfied: true,
+            explanation: "Updated evidence.md",
+          },
+        ],
+      }));
+
+      const cfg = makeConfig(repoDir, undefined, 2);
+      cfg.maxContextCharacters = 3_000;
+
+      const res = await executePlanRun({
+        config: cfg,
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-priority-context",
+      });
+
+      assert.equal(res.exitCode, 0);
+      assert.match(implPrompts[0] ?? "", /EXISTING_EVIDENCE_IN_PROMPT/);
+      assert.match(implPrompts[0] ?? "", /CREATE TABLE ContractItem/);
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

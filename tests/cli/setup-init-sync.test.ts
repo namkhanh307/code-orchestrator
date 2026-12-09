@@ -612,6 +612,9 @@ test("bundled co-plan-task and co-investigate skills specify non-conflicting suf
   assert.match(planSkill, /draft-spec-<slug>-<YYYYMMDD-HHmmss>\.md/);
   assert.equal(planSkill.includes(".code-orchestrator/specs/draft-spec.md"), false);
   assert.match(investigateSkill, /investigation-<slug>-<YYYYMMDD-HHmmss>\.md/);
+  assert.match(investigateSkill, /PowerShell|splatting/i);
+  assert.match(investigateSkill, /--path/);
+  assert.match(investigateSkill, /@/);
 
   for (const skillContent of [planSkill, investigateSkill, runSkill]) {
     assert.match(skillContent, /~\/\.code-orchestrator\/config\.json/);
@@ -620,5 +623,14 @@ test("bundled co-plan-task and co-investigate skills specify non-conflicting suf
 
   for (const skillContent of [planSkill, runSkill]) {
     assert.match(skillContent, /--allow-path/);
+  }
+
+  const conductorSkill = await fs.readFile(
+    path.join(templatesDir, "skills", "co-conductor", "SKILL.md"),
+    "utf8",
+  );
+  for (const skillContent of [planSkill, runSkill, conductorSkill]) {
+    assert.match(skillContent, /enable repository inspection/i);
+    assert.match(skillContent, /no interactive .*inspection/i);
   }
 });

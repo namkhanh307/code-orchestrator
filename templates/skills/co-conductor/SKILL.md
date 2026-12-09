@@ -99,6 +99,7 @@ the human's explicit go.
 
 - Never edit `.code-orchestrator/plans/` or `.code-orchestrator/runs/` by hand.
 - Never write files outside the worktree; all mutations go through the harness.
+- Workers are stateless single-shot subprocesses with no interactive repository-inspection toggle — never ask the human to "enable repository inspection"; perform broad discovery in the conductor session (`code-orchestrator context`, `investigate`, or host read tools) before planning and keep step `ownedPaths`/`contextFiles` concrete and bounded.
 - Never weaken criteria, delete/skip tests, or bypass verification to force green.
 - Never `git merge`, `git push`, or delete a worktree without explicit approval.
 - Always `status --json` before resuming; the run state is the source of truth.

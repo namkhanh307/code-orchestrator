@@ -16,6 +16,7 @@ import {
   collectRepositoryContext,
   collectScopedRepositoryContext,
 } from "./repository/context.js";
+import { assertNoSymlinkInPath, resolveSafePath } from "./repository/changes.js";
 import {
   collectStepSymbolEdgeContext,
   type GarfRunner,
@@ -286,34 +287,34 @@ export async function runInvestigation(
       workerSessions: config.workerSessions,
     });
 
-  const targetPaths = (options.paths ?? []).map(
-    (item) => normalizeFocusPath(item, repoRoot) ?? item,
+  const targetPaths = await Promise.all(
+    (options.paths ?? []).map((item) => resolveTargetPath(repoRoot, item)),
+  );
+  const extractedHints = await resolveExistingExtractedHints(
+    repoRoot,
+    extractPathHintsFromQuestion(options.question, repoRoot),
   );
   const targetSymbols = options.symbols ?? [];
-  const focusPaths = Array.from(
-    new Set([
-      ...targetPaths,
-      ...extractPathHintsFromQuestion(options.question, repoRoot),
-    ]),
-  );
-  const hasPathsOrSymbols = targetPaths.length > 0 || targetSymbols.length > 0;
+  const focusPaths = Array.from(new Set([...targetPaths, ...extractedHints]));
+  const hasPathsOrSymbols = focusPaths.length > 0 || targetSymbols.length > 0;
 
   const [repositoryContext, symbolContext, memoryResult, skillIndex] =
     await Promise.all([
       collectScopedRepositoryContext(repoRoot, {
         maxCharacters: config.maxContextCharacters,
         focusPaths,
+        priorityPaths: focusPaths,
       }),
       hasPathsOrSymbols
         ? collectStepSymbolEdgeContext(repoRoot, {
-            targetPaths,
+            targetPaths: focusPaths,
             symbols: targetSymbols.length > 0 ? targetSymbols : undefined,
             runner: options.garfRunner,
           }).catch(() => "")
         : Promise.resolve(""),
       queryMemoryForPaths(repoRoot, {
         topics: [options.question],
-        paths: targetPaths.length > 0 ? targetPaths : undefined,
+        paths: focusPaths.length > 0 ? focusPaths : undefined,
       }).catch(() => undefined),
       loadSkillIndex(repoRoot, undefined, {
         skillDirs: config.skillDirs,
@@ -439,7 +440,8 @@ function toWorkflowResult(
 
 /**
  * Extracts repository-relative path hints from an investigation question,
- * supporting relative POSIX/Windows paths as well as in-repo absolute paths.
+ * supporting IDE `@path` mentions, `:line`/`#Lline` suffixes, relative
+ * POSIX/Windows paths, and in-repo absolute paths.
  */
 export function extractPathHintsFromQuestion(
   question: string,
@@ -451,30 +453,95 @@ export function extractPathHintsFromQuestion(
 
   const hints: string[] = [];
   for (const rawToken of question.split(/\s+/)) {
-    const cleaned = rawToken
+    const trimmed = rawToken
       .replace(/^[\s("'\[`<]+/, "")
-      .replace(/[\s)"'\]`>,.;:!?]+$/, "")
-      .replace(/[\\/]+$/, "");
+      .replace(/[\s)"'\]`>,.;:!?]+$/, "");
 
-    if (!cleaned || cleaned.includes("://")) {
+    if (!trimmed || trimmed.includes("://")) {
       continue;
     }
 
+    const cleaned = stripLocationSuffix(trimmed).replace(/[\\/]+$/, "");
+    if (!cleaned) {
+      continue;
+    }
+
+    const candidate = cleaned.startsWith("@") ? cleaned.slice(1) : cleaned;
     if (
-      !windowsAbsPattern.test(cleaned) &&
-      !posixAbsPattern.test(cleaned) &&
-      !relativePattern.test(cleaned)
+      !windowsAbsPattern.test(candidate) &&
+      !posixAbsPattern.test(candidate) &&
+      !relativePattern.test(candidate)
     ) {
       continue;
     }
 
-    const normalized = normalizeFocusPath(cleaned, repoRoot);
+    const normalized = normalizeFocusPath(candidate, repoRoot);
     if (normalized) {
       hints.push(normalized);
     }
   }
 
   return Array.from(new Set(hints));
+}
+
+function stripLocationSuffix(token: string): string {
+  const withoutHash = token.replace(/#L\d+(?:-L?\d+)?$/i, "");
+  const lineSuffixMatch =
+    /^(.*[\\/][^\\/]+|[^:\\/]+\.[A-Za-z0-9]+):\d+(?:-\d+|:\d+)?$/.exec(
+      withoutHash,
+    );
+  return lineSuffixMatch ? lineSuffixMatch[1]! : withoutHash;
+}
+
+async function isSafeExistingRepoPath(
+  repoRoot: string,
+  relPath: string,
+): Promise<boolean> {
+  if (!relPath || relPath === ".") {
+    return false;
+  }
+  try {
+    const resolved = resolveSafePath(repoRoot, relPath);
+    await assertNoSymlinkInPath(repoRoot, resolved);
+    const stat = await fs.lstat(resolved);
+    return !stat.isSymbolicLink() && (stat.isFile() || stat.isDirectory());
+  } catch {
+    return false;
+  }
+}
+
+async function resolveTargetPath(
+  repoRoot: string,
+  rawPath: string,
+): Promise<string> {
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith("@")) {
+    const literalCandidate = normalizeFocusPath(trimmed, repoRoot, {
+      stripLeadingAt: false,
+    });
+    if (
+      literalCandidate &&
+      (await isSafeExistingRepoPath(repoRoot, literalCandidate))
+    ) {
+      return literalCandidate;
+    }
+  }
+  return normalizeFocusPath(trimmed, repoRoot) ?? trimmed;
+}
+
+async function resolveExistingExtractedHints(
+  repoRoot: string,
+  hints: readonly string[],
+): Promise<string[]> {
+  const existing: string[] = [];
+  for (const hint of hints) {
+    if (await isSafeExistingRepoPath(repoRoot, hint)) {
+      existing.push(hint);
+    } else if (await isSafeExistingRepoPath(repoRoot, `@${hint}`)) {
+      existing.push(`@${hint}`);
+    }
+  }
+  return existing;
 }
 
 /**
@@ -485,8 +552,12 @@ export function extractPathHintsFromQuestion(
 function normalizeFocusPath(
   candidate: string,
   repoRoot?: string,
+  options: { stripLeadingAt?: boolean } = {},
 ): string | undefined {
-  const trimmed = candidate.trim().replace(/[\\/]+$/, "");
+  let trimmed = stripLocationSuffix(candidate.trim()).replace(/[\\/]+$/, "");
+  if (options.stripLeadingAt !== false && trimmed.startsWith("@")) {
+    trimmed = trimmed.slice(1).replace(/[\\/]+$/, "");
+  }
   if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) {
     return undefined;
   }

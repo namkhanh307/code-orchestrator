@@ -259,6 +259,19 @@ describe("investigate CLI command", () => {
 
     assert.deepEqual(
       extractPathHintsFromQuestion(
+        "investigate C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\investigate-scope-abc\\docs\\features\\ui",
+        "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\investigate-scope-abc",
+      ),
+      ["docs/features/ui"],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion("inspect ~/.code-orchestrator/config.json"),
+      [],
+    );
+
+    assert.deepEqual(
+      extractPathHintsFromQuestion(
         "compare https://example.com/a/b with C:\\other\\repo\\file.ts and /outside/file.ts",
         "D:\\EEP\\Nex.EEP-knvn-refactor-ui",
       ),

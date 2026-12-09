@@ -437,9 +437,9 @@ export function extractPathHintsFromQuestion(
   question: string,
   repoRoot?: string,
 ): string[] {
-  const windowsAbsPattern = /^[A-Za-z]:(?:[\\/][A-Za-z0-9_.@-]+)+$/;
-  const posixAbsPattern = /^(?:\/[A-Za-z0-9_.@-]+)+$/;
-  const relativePattern = /^(?:\.[\\/])?[A-Za-z0-9_.@-]+(?:[\\/][A-Za-z0-9_.@-]+)+$/;
+  const windowsAbsPattern = /^[A-Za-z]:(?:[\\/][A-Za-z0-9_.@~+[\]-]+)+$/;
+  const posixAbsPattern = /^(?:\/[A-Za-z0-9_.@~+[\]-]+)+$/;
+  const relativePattern = /^(?:\.[\\/])?[A-Za-z0-9_.@~+[\]-]+(?:[\\/][A-Za-z0-9_.@~+[\]-]+)+$/;
 
   const hints: string[] = [];
   for (const rawToken of question.split(/\s+/)) {
@@ -480,6 +480,10 @@ function normalizeFocusPath(
 ): string | undefined {
   const trimmed = candidate.trim().replace(/[\\/]+$/, "");
   if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) {
+    return undefined;
+  }
+
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
     return undefined;
   }
 

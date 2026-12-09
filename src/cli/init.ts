@@ -205,6 +205,7 @@ export async function ensureProjectGitignores(projectRoot: string): Promise<void
   await ensureGitignoreEntries(orchGitignorePath, [
     "runs/",
     "specs/draft-spec.md",
+    "specs/draft-spec-*.md",
     "worker-cwd/",
   ]);
 }

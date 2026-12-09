@@ -4,8 +4,10 @@ import path from "node:path";
 import { toJSONSchema, type z } from "zod";
 
 import {
+  appendModelConfigHint,
   buildWorkerSubprocessEnv,
   defaultCliRunner,
+  formatProviderCliExitError,
   type CliRunner,
 } from "./cli-runner.js";
 import type {
@@ -27,12 +29,16 @@ import {
 export type { ProviderSessionOptions } from "./provider.js";
 
 export class AgyCliProvider implements ModelProvider {
+  private readonly model: string;
+
   public constructor(
-    private readonly model: string,
+    model: string,
     private readonly defaultEffort: ReasoningEffort = "medium",
     private readonly runner: CliRunner = defaultCliRunner,
     private readonly sessionOptions: ProviderSessionOptions = {},
-  ) {}
+  ) {
+    this.model = model.trim();
+  }
 
   public async generateStructured<TSchema extends z.ZodType>(
     request: StructuredGenerationRequest<TSchema>,
@@ -112,7 +118,12 @@ export class AgyCliProvider implements ModelProvider {
 
       if (execResult.exitCode !== 0) {
         throw new Error(
-          `agy exited with code ${execResult.exitCode} for ${request.schemaName}: ${execResult.stderr || execResult.stdout}`,
+          formatProviderCliExitError(
+            "agy",
+            execResult,
+            request.schemaName,
+            request.workerMeta?.role,
+          ),
         );
       }
 
@@ -121,7 +132,11 @@ export class AgyCliProvider implements ModelProvider {
         throw new Error(`agy returned empty output for ${request.schemaName}.`);
       }
 
-      const payload = unwrapAgyPayload(rawText, request.schemaName);
+      const payload = unwrapAgyPayload(
+        rawText,
+        request.schemaName,
+        request.workerMeta?.role,
+      );
       return {
         provider: "agy",
         model: this.model,
@@ -145,7 +160,11 @@ export class AgyCliProvider implements ModelProvider {
   }
 }
 
-function unwrapAgyPayload(rawText: string, schemaName: string): unknown {
+function unwrapAgyPayload(
+  rawText: string,
+  schemaName: string,
+  role?: string,
+): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -162,7 +181,11 @@ function unwrapAgyPayload(rawText: string, schemaName: string): unknown {
           ? record.error
           : rawText;
       throw new Error(
-        `agy returned error status for ${schemaName}: ${errorDetail}`,
+        appendModelConfigHint(
+          `agy returned error status for ${schemaName}: ${errorDetail}`,
+          errorDetail,
+          role,
+        ),
       );
     }
 

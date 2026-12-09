@@ -8,7 +8,7 @@ const EffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
 const RoleConfigSchema = z.object({
   provider: ProviderNameSchema,
-  model: z.string().min(1),
+  model: z.string().trim().min(1),
   effort: EffortSchema.default("medium"),
   retryEffort: EffortSchema.optional(),
   timeoutMs: z.number().int().positive().optional(),

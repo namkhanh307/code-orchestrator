@@ -28,6 +28,40 @@ export interface CliExecResult {
   stderr: string;
 }
 
+const MODEL_ERROR_PATTERN =
+  /\bmodel\b[\s\S]{0,80}\b(?:not available|unavailable|not found|invalid|unknown|unsupported|not supported)\b/i;
+
+/**
+ * Appends a configuration location hint when a provider error indicates an
+ * invalid or unavailable model name.
+ */
+export function appendModelConfigHint(
+  message: string,
+  detail: string,
+  role?: string,
+): string {
+  if (!MODEL_ERROR_PATTERN.test(detail)) {
+    return message;
+  }
+  const roleKey = role ? `roles.${role}.model` : "roles.<role>.model";
+  return `${message}\nHint: Update ${roleKey} in ~/.code-orchestrator/config.json (global) or .code-orchestrator/workflow.json (project override).`;
+}
+
+/**
+ * Formats a non-zero provider CLI exit error and attaches model configuration
+ * guidance when the error indicates an unavailable model.
+ */
+export function formatProviderCliExitError(
+  provider: "agy" | "copilot",
+  execResult: Pick<CliExecResult, "exitCode" | "stdout" | "stderr">,
+  schemaName: string,
+  role?: string,
+): string {
+  const detail = execResult.stderr || execResult.stdout;
+  const base = `${provider} exited with code ${execResult.exitCode} for ${schemaName}: ${detail}`;
+  return appendModelConfigHint(base, detail, role);
+}
+
 export type CliRunner = (
   command: string,
   args: string[],

@@ -13,7 +13,7 @@ User input: $ARGUMENTS
    Run via terminal tool:
    `code-orchestrator investigate $ARGUMENTS --json`
    (If `$ARGUMENTS` does not already include `--json`, append `--json`.)
-   If the command exits non-zero or stdout is not valid JSON, report the error/output to the user and stop.
+   If the command exits non-zero or stdout is not valid JSON, report the error/output to the user and stop (for model/provider errors, direct the user to `roles.<role>.model` in `~/.code-orchestrator/config.json` (global) or `.code-orchestrator/workflow.json` (project override) — never `.github/copilot/settings.json`).
 
 2. **Present the Structured Report:**
    Parse the JSON output from `stdout` and present a concise summary:
@@ -24,4 +24,4 @@ User input: $ARGUMENTS
 3. **Offer Clean Handoff to Joint 1 (Only If Actionable):**
    - If `recommendedNextStep` is `"plan_fix"` (or `suggestedSpecMarkdown` is present), ask the user:
      *"Want me to save this finding as a spec and hand it to `/co-plan-task`?"*
-   - If the user says yes, write `suggestedSpecMarkdown` to `.code-orchestrator/specs/investigation-<slug>.md` (or use `savedSpecPath` if `--save-spec` was passed) and instruct them to run `/co-plan-task <specPath>`.
+   - If the user says yes, write `suggestedSpecMarkdown` to a unique file `.code-orchestrator/specs/investigation-<slug>-<YYYYMMDD-HHmmss>.md` (or use `savedSpecPath` if `--save-spec` was passed; if the target file already exists, append `-2`, `-3`, etc. so it never conflicts with another task) and instruct them to run `/co-plan-task <specPath>`.

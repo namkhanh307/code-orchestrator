@@ -256,3 +256,53 @@ test("CODE_ORCHESTRATOR_KEEP_WORKER_SESSIONS=1 forces keepWorkerSessions to true
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("loadConfig trims leading/trailing whitespace in role model names and rejects blank models", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "orch-cfg-trim-"));
+  try {
+    const globalPath = path.join(tempRoot, "global.json");
+    const projectDir = path.join(tempRoot, "repo");
+    await fs.mkdir(path.join(projectDir, ".code-orchestrator"), { recursive: true });
+
+    await fs.writeFile(
+      globalPath,
+      JSON.stringify({
+        roles: {
+          implementer: { provider: "copilot", model: " gpt-6-luna ", effort: "high" },
+        },
+      }),
+    );
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({
+        roles: {
+          reviewer: { model: "  claude-sonnet-4.6  " },
+        },
+      }),
+    );
+
+    const config = await loadConfig({
+      globalConfigPath: globalPath,
+      projectRoot: projectDir,
+    });
+    assert.equal(config.roles.implementer.model, "gpt-6-luna");
+    assert.equal(config.roles.reviewer.model, "claude-sonnet-4.6");
+
+    await fs.writeFile(
+      path.join(projectDir, ".code-orchestrator", "workflow.json"),
+      JSON.stringify({
+        roles: {
+          planner: { model: "   " },
+        },
+      }),
+    );
+    await assert.rejects(() =>
+      loadConfig({
+        globalConfigPath: globalPath,
+        projectRoot: projectDir,
+      }),
+    );
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});

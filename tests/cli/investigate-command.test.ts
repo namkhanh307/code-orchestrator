@@ -10,6 +10,7 @@ import type { OrchestratorConfig } from "../../src/config.js";
 import { runCli } from "../../src/index.js";
 import {
   extractPathHintsFromQuestion,
+  resolveNonConflictingFilePath,
   runInvestigation,
 } from "../../src/orchestrator.js";
 import type { ModelProvider } from "../../src/providers/provider.js";
@@ -329,6 +330,104 @@ describe("investigate CLI command", () => {
 
       assert.ok(capturedUserPrompt.includes("FOCUSED_UI_CONTRACT_MARKER"));
       assert.equal(capturedUserPrompt.includes("UNRELATED_BODY_MARKER"), false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolveNonConflictingFilePath appends timestamp and numeric collision suffixes when target already exists", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "investigate-suffix-"));
+    try {
+      const targetPath = path.join(tmpDir, "draft-spec.md");
+      const now = new Date("2026-12-09T11:02:07Z");
+
+      assert.equal(
+        await resolveNonConflictingFilePath(targetPath, now),
+        targetPath,
+      );
+
+      await fs.writeFile(targetPath, "first", "utf8");
+      const firstSuffixed = path.join(tmpDir, "draft-spec-20261209-110207.md");
+      assert.equal(
+        await resolveNonConflictingFilePath(targetPath, now),
+        firstSuffixed,
+      );
+
+      await fs.writeFile(firstSuffixed, "second", "utf8");
+      const secondSuffixed = path.join(tmpDir, "draft-spec-20261209-110207-2.md");
+      assert.equal(
+        await resolveNonConflictingFilePath(targetPath, now),
+        secondSuffixed,
+      );
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runInvestigation appends a non-conflicting suffix when --save-spec target already exists", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "investigate-save-collision-"));
+    try {
+      await fs.mkdir(path.join(tmpDir, "src"), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, "src", "sample.ts"),
+        "export const sample = 1;\n",
+        "utf8",
+      );
+
+      let callCount = 0;
+      const mockProvider = {
+        generateStructured: async () => {
+          callCount += 1;
+          const report = makeSampleReport({
+            recommendedNextStep: "plan_fix",
+            suggestedSpecMarkdown: `# Spec Run ${callCount}`,
+          });
+          return {
+            output: report,
+            rawText: JSON.stringify(report),
+          };
+        },
+      } as unknown as ModelProvider;
+
+      const first = await runInvestigation({
+        repoRoot: tmpDir,
+        question: "How does src/sample.ts work?",
+        paths: ["src/sample.ts"],
+        saveSpecPath: "specs/draft-spec.md",
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+
+      const expectedFirstPath = path.join(tmpDir, "specs", "draft-spec.md");
+      assert.equal(first.savedSpecPath, expectedFirstPath);
+      assert.equal(
+        await fs.readFile(expectedFirstPath, "utf8"),
+        "# Spec Run 1\n",
+      );
+
+      const second = await runInvestigation({
+        repoRoot: tmpDir,
+        question: "How does src/sample.ts work?",
+        paths: ["src/sample.ts"],
+        saveSpecPath: "specs/draft-spec.md",
+        config: makeTestConfig(tmpDir),
+        provider: mockProvider,
+      });
+
+      assert.ok(second.savedSpecPath);
+      assert.notEqual(second.savedSpecPath, expectedFirstPath);
+      assert.match(
+        second.savedSpecPath,
+        /draft-spec-\d{8}-\d{6}(?:-\d+)?\.md$/,
+      );
+      assert.equal(
+        await fs.readFile(second.savedSpecPath, "utf8"),
+        "# Spec Run 2\n",
+      );
+      assert.equal(
+        await fs.readFile(expectedFirstPath, "utf8"),
+        "# Spec Run 1\n",
+      );
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

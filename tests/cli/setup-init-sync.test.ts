@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   detectGlobalHostSkillTargets,
+  getBundledTemplatesDir,
   getGlobalHostSkillDirs,
 } from "../../src/cli/paths.js";
 import { ensureGlobalHome } from "../../src/cli/setup.js";
@@ -178,6 +179,7 @@ test("initProject scaffolds .skills, .code-orchestrator, AGENTS.md, .gitignore, 
     );
     assert.match(orchGitignore, /runs\//);
     assert.match(orchGitignore, /specs\/draft-spec\.md/);
+    assert.match(orchGitignore, /specs\/draft-spec-\*\.md/);
     assert.match(orchGitignore, /worker-cwd\//);
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
@@ -589,5 +591,30 @@ test("initProject detects Antigravity and Copilot and installs joint skills into
     );
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("bundled co-plan-task and co-investigate skills specify non-conflicting suffixed spec filenames", async () => {
+  const templatesDir = getBundledTemplatesDir();
+  const planSkill = await fs.readFile(
+    path.join(templatesDir, "skills", "co-plan-task", "SKILL.md"),
+    "utf8",
+  );
+  const investigateSkill = await fs.readFile(
+    path.join(templatesDir, "skills", "co-investigate", "SKILL.md"),
+    "utf8",
+  );
+  const runSkill = await fs.readFile(
+    path.join(templatesDir, "skills", "co-run-task", "SKILL.md"),
+    "utf8",
+  );
+
+  assert.match(planSkill, /draft-spec-<slug>-<YYYYMMDD-HHmmss>\.md/);
+  assert.equal(planSkill.includes(".code-orchestrator/specs/draft-spec.md"), false);
+  assert.match(investigateSkill, /investigation-<slug>-<YYYYMMDD-HHmmss>\.md/);
+
+  for (const skillContent of [planSkill, investigateSkill, runSkill]) {
+    assert.match(skillContent, /~\/\.code-orchestrator\/config\.json/);
+    assert.match(skillContent, /\.code-orchestrator\/workflow\.json/);
   }
 });

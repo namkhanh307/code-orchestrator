@@ -6,6 +6,7 @@ import { toJSONSchema, type z } from "zod";
 import {
   buildWorkerSubprocessEnv,
   defaultCliRunner,
+  formatProviderCliExitError,
   type CliRunner,
 } from "./cli-runner.js";
 import type {
@@ -26,12 +27,16 @@ import {
 export type { ProviderSessionOptions } from "./provider.js";
 
 export class CopilotCliProvider implements ModelProvider {
+  private readonly model: string;
+
   public constructor(
-    private readonly model: string,
+    model: string,
     private readonly defaultEffort: ReasoningEffort = "medium",
     private readonly runner: CliRunner = defaultCliRunner,
     private readonly sessionOptions: ProviderSessionOptions = {},
-  ) {}
+  ) {
+    this.model = model.trim();
+  }
 
   public async generateStructured<TSchema extends z.ZodType>(
     request: StructuredGenerationRequest<TSchema>,
@@ -96,7 +101,12 @@ export class CopilotCliProvider implements ModelProvider {
 
       if (execResult.exitCode !== 0) {
         throw new Error(
-          `copilot exited with code ${execResult.exitCode} for ${request.schemaName}: ${execResult.stderr || execResult.stdout}`,
+          formatProviderCliExitError(
+            "copilot",
+            execResult,
+            request.schemaName,
+            request.workerMeta?.role,
+          ),
         );
       }
 

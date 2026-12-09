@@ -309,3 +309,39 @@ test("CopilotCliProvider delivers large prompts via stdin without passing prompt
   assert.ok(capturedStdin.includes(largePayload));
   assert.equal(result.output.decision, "approve");
 });
+
+test("CopilotCliProvider trims model whitespace and appends config location hint on model-unavailable errors", async () => {
+  let capturedArgs: string[] = [];
+  const mockRunner: CliRunner = async (_cmd, args) => {
+    capturedArgs = args;
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: 'Execution failed: Model "gpt-6-luna" is not available.',
+    };
+  };
+
+  const provider = new CopilotCliProvider(" gpt-6-luna ", "medium", mockRunner);
+  await assert.rejects(
+    () =>
+      provider.generateStructured({
+        schemaName: "implementation_result",
+        schema: ReviewSchema,
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        workerMeta: { role: "implementer" },
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /copilot exited with code 1/);
+      assert.match(error.message, /roles\.implementer\.model/);
+      assert.match(error.message, /~\/\.code-orchestrator\/config\.json/);
+      assert.match(error.message, /\.code-orchestrator\/workflow\.json/);
+      return true;
+    },
+  );
+
+  const modelIdx = capturedArgs.indexOf("--model");
+  assert.notEqual(modelIdx, -1);
+  assert.equal(capturedArgs[modelIdx + 1], "gpt-6-luna");
+});

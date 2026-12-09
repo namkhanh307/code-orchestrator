@@ -421,3 +421,39 @@ test("AgyCliProvider does not mask worker result or error when cleanup fails", a
     /primary worker failure/,
   );
 });
+
+test("AgyCliProvider trims model whitespace and appends config location hint on model-unavailable errors", async () => {
+  let capturedArgs: string[] = [];
+  const mockRunner: CliRunner = async (_cmd, args) => {
+    capturedArgs = args;
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: 'Model "gemini-4-hydrogen" is not available.',
+    };
+  };
+
+  const provider = new AgyCliProvider(" gemini-4-hydrogen ", "medium", mockRunner);
+  await assert.rejects(
+    () =>
+      provider.generateStructured({
+        schemaName: "sample_plan",
+        schema: SampleSchema,
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        workerMeta: { role: "planner" },
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /agy exited with code 1/);
+      assert.match(error.message, /roles\.planner\.model/);
+      assert.match(error.message, /~\/\.code-orchestrator\/config\.json/);
+      assert.match(error.message, /\.code-orchestrator\/workflow\.json/);
+      return true;
+    },
+  );
+
+  const modelIdx = capturedArgs.indexOf("--model");
+  assert.notEqual(modelIdx, -1);
+  assert.equal(capturedArgs[modelIdx + 1], "gemini-4-hydrogen");
+});

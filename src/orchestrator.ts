@@ -6,6 +6,7 @@ import {
   resolveInvestigatorRoleConfig,
   type OrchestratorConfig,
 } from "./config.js";
+import { pathExists } from "./cli/fs-helpers.js";
 import { ensureGlobalHome } from "./cli/setup.js";
 import { createProviderForRole } from "./providers/factory.js";
 import type { ModelProvider } from "./providers/provider.js";
@@ -358,9 +359,10 @@ export async function runInvestigation(
     options.saveSpecPath !== undefined &&
     options.saveSpecPath.trim() !== ""
   ) {
-    savedSpecPath = path.isAbsolute(options.saveSpecPath)
+    const requestedSpecPath = path.isAbsolute(options.saveSpecPath)
       ? options.saveSpecPath
       : path.resolve(repoRoot, options.saveSpecPath);
+    savedSpecPath = await resolveNonConflictingFilePath(requestedSpecPath);
     const markdown = report.suggestedSpecMarkdown?.trim()
       ? `${report.suggestedSpecMarkdown.trim()}\n`
       : formatInvestigationReportMarkdown(report);
@@ -536,6 +538,47 @@ function normalizeFocusPath(
   }
 
   return normalized;
+}
+
+function formatSpecTimestamp(now: Date): string {
+  const iso = now.toISOString();
+  return `${iso.slice(0, 10).replace(/-/g, "")}-${iso.slice(11, 19).replace(/:/g, "")}`;
+}
+
+/**
+ * Resolves a spec file output path without overwriting existing files by
+ * appending a UTC timestamp suffix and, if needed, an incrementing counter.
+ */
+export async function resolveNonConflictingFilePath(
+  targetPath: string,
+  now: Date = new Date(),
+): Promise<string> {
+  if (!(await pathExists(targetPath))) {
+    return targetPath;
+  }
+
+  const parsed = path.parse(targetPath);
+  const stamp = formatSpecTimestamp(now);
+  const timestampedPath = path.join(
+    parsed.dir,
+    `${parsed.name}-${stamp}${parsed.ext}`,
+  );
+  if (!(await pathExists(timestampedPath))) {
+    return timestampedPath;
+  }
+
+  for (let counter = 2; counter <= 1000; counter += 1) {
+    const candidate = path.join(
+      parsed.dir,
+      `${parsed.name}-${stamp}-${counter}${parsed.ext}`,
+    );
+    if (!(await pathExists(candidate))) {
+      return candidate;
+    }
+  }
+
+  const rand = Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+  return path.join(parsed.dir, `${parsed.name}-${stamp}-${rand}${parsed.ext}`);
 }
 
 function formatInvestigationReportMarkdown(report: InvestigationReport): string {

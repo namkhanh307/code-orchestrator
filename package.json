@@ -1,6 +1,6 @@
 {
   "name": "coding-orchestrator",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Multi-agent coding orchestrator powered by locally authenticated CLI providers with zero LLM API keys",
   "main": "dist/index.js",
   "bin": {

@@ -149,7 +149,12 @@ export async function applyChanges(
     const absolutePath = resolveSafePath(repositoryRoot, change.path);
     await assertNoSymlinkInPath(repositoryRoot, absolutePath);
 
-    if (ownedPaths && ownedPaths.length > 0) {
+    if (ownedPaths !== undefined) {
+      if (ownedPaths.length === 0) {
+        throw new ScopeViolationError(
+          `Path "${change.path}" cannot be modified because the active step declared empty ownedPaths ([]). Expand scope via \`--allow-path <path> --approve\` if writes are required.`,
+        );
+      }
       assertPathWithinOwnedPaths(change.path, ownedPaths);
     }
 

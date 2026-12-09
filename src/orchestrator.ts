@@ -249,7 +249,12 @@ export async function runApprovedPlanWorkflow(
 
 export async function resumeWorkflow(
   runId: string,
-  options: { note?: string; approve?: boolean; cleanStep?: boolean } = {},
+  options: {
+    note?: string;
+    approve?: boolean;
+    cleanStep?: boolean;
+    allowPaths?: string[];
+  } = {},
 ): Promise<StepExecutionResult> {
   assertRecursionDepthAllowed();
   await ensureGlobalHome();
@@ -263,6 +268,7 @@ export async function resumeWorkflow(
     note: options.note,
     approve: options.approve,
     cleanStep: options.cleanStep,
+    allowPaths: options.allowPaths,
   });
 }
 

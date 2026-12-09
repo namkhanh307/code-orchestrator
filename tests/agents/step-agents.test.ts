@@ -464,3 +464,82 @@ test("reviewStep and reviewImplementation emit compact IMPLEMENTER REPORT withou
     assert.match(prompt, /DIFF_SENTINEL/);
   }
 });
+
+test("createPlan forbids zero-write discovery/verify steps and globs, and createImplementation surfaces read-only ownedPaths guidance", async () => {
+  const userPrompts: string[] = [];
+  const systemPrompts: string[] = [];
+  const provider = createMockProvider(
+    userPrompts,
+    (schemaName) => {
+      if (schemaName === "task_plan") {
+        return {
+          objective: "Write artifact",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "step-1",
+              description: "Create artifact",
+              expectedFiles: ["docs/out.md"],
+              ownedPaths: ["docs/out.md"],
+              acceptanceCriteria: ["Artifact created"],
+              dependencies: [],
+            },
+          ],
+          validationCommands: [],
+        };
+      }
+      return {
+        summary: "No edits",
+        changes: [],
+        validationCommands: [],
+        concerns: [],
+      };
+    },
+    systemPrompts,
+  );
+
+  await createPlan(provider, "Document UI", mockRepository, []);
+  const plannerSys = systemPrompts[0] ?? "";
+  assert.match(plannerSys, /without file-browsing, shell, database, or browser tools/);
+  assert.match(plannerSys, /Never emit read-only/);
+  assert.match(plannerSys, /Never emit standalone no-op/);
+  assert.match(plannerSys, /never `database\/\*\*`/);
+
+  const emptyOwnedStep: PlanStep = {
+    id: "discover",
+    description: "Inspect repository",
+    expectedFiles: [],
+    ownedPaths: [],
+    acceptanceCriteria: ["Evidence written"],
+    dependencies: [],
+  };
+  await createImplementation(
+    provider,
+    "Document UI",
+    {
+      objective: "Document UI",
+      assumptions: [],
+      risks: [],
+      selectedSkills: [],
+      steps: [emptyOwnedStep],
+      validationCommands: [],
+    },
+    mockRepository,
+    {
+      stepContext: {
+        activeStep: emptyOwnedStep,
+        completedSteps: [],
+        decisions: [],
+        humanNotes: [],
+      },
+    },
+  );
+
+  const implSys = systemPrompts[1] ?? "";
+  const implUser = userPrompts[1] ?? "";
+  assert.match(implSys, /literal repository-relative file or directory path\(s\) to add via --allow-path/);
+  assert.match(implUser, /DECLARED OWNED PATHS: none \(read-only step/);
+  assert.match(implUser, /--allow-path without wildcards/);
+});

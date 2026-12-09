@@ -1756,3 +1756,146 @@ test("runFinalBranchReview enforces unionOwnedPaths and recovers from out-of-sco
     await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("resumePlanRun expands active step ownedPaths via allowPaths with --approve and unblocks scope blocker", async () => {
+  const repoDir = await initTempGitProject();
+
+  try {
+    await withCleanRecursionDepth(async () => {
+      const plan = createPlanArtifact({
+        taskPlan: {
+          objective: "Record discovery evidence",
+          assumptions: [],
+          risks: [],
+          selectedSkills: [],
+          steps: [
+            {
+              id: "discover",
+              description: "Create discovery evidence packet",
+              expectedFiles: [],
+              ownedPaths: [],
+              acceptanceCriteria: ["Evidence packet written"],
+              dependencies: [],
+            },
+          ],
+          validationCommands: [],
+        },
+        sourceTask: "Record discovery evidence",
+        status: "approved",
+      });
+      const planPath = await savePlanArtifact(repoDir, plan);
+
+      const implPrompts: string[] = [];
+      let implCalls = 0;
+      const implementer = mockProvider((_schemaName, userPrompt) => {
+        implPrompts.push(userPrompt);
+        implCalls += 1;
+        if (implCalls === 1) {
+          return {
+            summary: "Scope blocked on empty ownedPaths",
+            changes: [],
+            validationCommands: [],
+            concerns: [],
+            blocker: {
+              reason: "ownedPaths is empty",
+              question: "Allow .code-orchestrator/discovery to write evidence.md?",
+            },
+          };
+        }
+        return {
+          summary: "Created discovery evidence packet",
+          changes: [
+            {
+              operation: "create",
+              path: ".code-orchestrator/discovery/evidence.md",
+              content: "# Discovery Evidence\nVerified.\n",
+            },
+          ],
+          validationCommands: [],
+          concerns: [],
+        };
+      });
+
+      const reviewer = mockProvider(() => ({
+        decision: "approve",
+        summary: "Approved",
+        findings: [],
+        requirementCoverage: [
+          {
+            requirement: "Evidence packet written",
+            satisfied: true,
+            explanation: "Created evidence.md",
+          },
+        ],
+      }));
+
+      const firstRes = await executePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        planPath,
+        providers: { planner: implementer, implementer, reviewer },
+        runId: "run-allow-path",
+      });
+      assert.equal(firstRes.exitCode, 3);
+      assert.equal(firstRes.runState.status, "paused_on_blocker");
+
+      await assert.rejects(
+        () =>
+          resumePlanRun({
+            config: makeConfig(repoDir, undefined, 2),
+            runId: "run-allow-path",
+            providers: { planner: implementer, implementer, reviewer },
+            allowPaths: [".code-orchestrator/discovery"],
+            approve: false,
+          }),
+        /--approve/,
+      );
+
+      await assert.rejects(
+        () =>
+          resumePlanRun({
+            config: makeConfig(repoDir, undefined, 2),
+            runId: "run-allow-path",
+            providers: { planner: implementer, implementer, reviewer },
+            allowPaths: [".code-orchestrator/discovery/**"],
+            approve: true,
+          }),
+        /not globs/,
+      );
+
+      const resumed = await resumePlanRun({
+        config: makeConfig(repoDir, undefined, 2),
+        runId: "run-allow-path",
+        providers: { planner: implementer, implementer, reviewer },
+        allowPaths: [".code-orchestrator/discovery"],
+        approve: true,
+      });
+
+      assert.equal(resumed.exitCode, 0);
+      assert.equal(resumed.runState.status, "completed");
+      assert.match(
+        implPrompts[1] ?? "",
+        /DECLARED OWNED PATHS[\s\S]*- \.code-orchestrator\/discovery/,
+      );
+
+      const savedPlan = await loadPlanArtifact(planPath);
+      assert.deepEqual(savedPlan.steps[0]?.ownedPaths, [
+        ".code-orchestrator/discovery",
+      ]);
+      assert.equal(resumed.runState.approvedScopeDigest, savedPlan.scopeDigest);
+      assert.equal(
+        await fs.readFile(
+          path.join(
+            resumed.runState.worktreePath,
+            ".code-orchestrator",
+            "discovery",
+            "evidence.md",
+          ),
+          "utf8",
+        ),
+        "# Discovery Evidence\nVerified.\n",
+      );
+    });
+  } finally {
+    await fs.rm(repoDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

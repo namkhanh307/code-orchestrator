@@ -233,6 +233,28 @@ test("parseCliArgs handles plan, run, bare fallback, and resume commands", () =>
       cleanStep: true,
     },
   );
+
+  assert.deepEqual(
+    parseCliArgs([
+      "resume",
+      "run-1",
+      "--allow-path",
+      ".code-orchestrator/discovery",
+      "--allow-path",
+      "docs/notes.md",
+      "--approve",
+      "--note",
+      "Expanded scope",
+    ]),
+    {
+      command: "resume",
+      runId: "run-1",
+      note: "Expanded scope",
+      approve: true,
+      cleanStep: false,
+      allowPaths: [".code-orchestrator/discovery", "docs/notes.md"],
+    },
+  );
 });
 
 test("parseCliArgs rejects invalid combinations, missing arguments, and unknown flags", () => {

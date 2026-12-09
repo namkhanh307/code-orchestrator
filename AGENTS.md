@@ -13,7 +13,7 @@ Guidance for AI coding agents working in this repository.
 - **Run (built):** `npm start -- "Describe the coding task"`
 - **Interactive Plan:** `npm run dev -- plan "Describe goal"` or `npm run dev -- plan --spec path/to/spec.md`
 - **Execute Approved Plan:** `npm run dev -- run --plan .code-orchestrator/plans/<id>.json`
-- **Resume / Status:** `npm run dev -- resume <runId> [--note "..."] [--approve] [--clean-step]` and `npm run dev -- status`
+- **Resume / Status:** `npm run dev -- resume <runId> [--note "..."] [--allow-path <path>] [--approve] [--clean-step]` and `npm run dev -- status`
 - **Source-Backed Memory:** `npm run dev -- memory query "<topic>"`, `npm run dev -- memory learn --domain <id> --id <id> --summary "..." --source <file>`, and `npm run dev -- memory verify`
 - **Bounded Source & Garf Context:** `npm run dev -- context --symbol <name> [--auto-index]` and `npm run dev -- context --path <file> --start <n> --end <m>`
 - **Role-Aware Skills:** `npm run dev -- skills list [--role conductor|planner|implementer|reviewer] [--json]`

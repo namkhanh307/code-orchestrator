@@ -33,7 +33,7 @@ disable-model-invocation: true
        3. Handle exit codes:
           - **Exit `0`:** Report completion, branch/worktree details, and the HITL review commands from stdout.
           - **Exit `2` (failure):** Run `code-orchestrator status <runId>`, surface the failing step and error, and offer `code-orchestrator resume <runId>` (or `--clean-step` / `--note`).
-          - **Exit `3` (paused):** Surface the `blockerQuestion` or step-approval prompt; once answered, resume with `code-orchestrator resume <runId> --note "<answer>" --approve` (or `--approve`).
+          - **Exit `3` (paused):** Surface the `blockerQuestion` or step-approval prompt; once answered, resume with `code-orchestrator resume <runId> --note "<answer>" --approve` (or `--approve`; for scope-expansion blockers after user approval, pass `--allow-path "<literal-path>" --approve` using literal paths, never globs like `/**`).
      - **Approve only:** Run `code-orchestrator plan approve "<planPath>" --json`, verify `"status": "approved"`, then report `planPath`, `planId`, and `stepCount` and tell the user they can run `/co-run-task <planPath>` in a fresh session whenever ready, then stop.
      - **Revise (or custom revision feedback):** If the user did not already supply concrete revision instructions, ask what to change. Run `code-orchestrator plan reject "<planPath>"` to discard the superseded draft, append a `## Revisions` section with their feedback to `<specPath>`, and re-run `code-orchestrator plan --headless --spec "<specPath>"` (repeating Steps 3–4 until approved or rejected).
      - **Reject:** Run `code-orchestrator plan reject "<planPath>"`, confirm the draft plan was discarded, and stop.

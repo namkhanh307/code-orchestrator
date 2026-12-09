@@ -60,7 +60,7 @@ Usage:
   code-orchestrator run "<task>" [--step-approval]   Run the coding orchestrator workflow
   code-orchestrator run --plan <file.json>           Execute an approved plan artifact
   code-orchestrator run --spec <file.md>             Compile a spec and execute the approved plan
-  code-orchestrator resume <runId>                   Resume a paused or failed orchestrator run
+  code-orchestrator resume <runId> [--allow-path <p>] [--approve] Resume a paused or failed orchestrator run
   code-orchestrator status [runId]                   Show status for recent runs or a specific run
   code-orchestrator memory query "<topic>"           Query source-backed project memory
   code-orchestrator memory learn --domain ...        Record a candidate or verified memory lesson
@@ -526,6 +526,7 @@ export async function runCli(
 
   if (parsed.command === "resume") {
     let approve = parsed.approve;
+    const hasAllowPaths = Boolean(parsed.allowPaths && parsed.allowPaths.length > 0);
     if (!approve) {
       const config = await loadConfig();
       const runState = await loadRunState(config.repositoryPath, parsed.runId);
@@ -535,10 +536,12 @@ export async function runCli(
           computePlanScopeDigest(plan) !== runState.approvedScopeDigest,
       );
 
-      if (runState.status === "paused_for_approval" || scopeDrifted) {
+      if (runState.status === "paused_for_approval" || scopeDrifted || hasAllowPaths) {
         const reason = scopeDrifted
           ? `Plan "${plan.id}" scope changed since approval.`
-          : `Run "${parsed.runId}" is paused for approval at step ${runState.currentStepIndex}/${runState.steps.length}.`;
+          : hasAllowPaths
+            ? `Expanding ownedPaths (${parsed.allowPaths!.join(", ")}) alters approved plan "${plan.id}" scope.`
+            : `Run "${parsed.runId}" is paused for approval at step ${runState.currentStepIndex}/${runState.steps.length}.`;
         const io = createTerminalPromptIO();
         try {
           if (!io.isInteractive) {
@@ -566,6 +569,7 @@ export async function runCli(
       note: parsed.note,
       approve,
       cleanStep: parsed.cleanStep,
+      allowPaths: parsed.allowPaths,
     });
     printStepExecutionSummary(res);
     return res.exitCode;

@@ -13,7 +13,11 @@ import {
 } from "../memory/store.js";
 import { RECURSION_DEPTH_ENV } from "../providers/cli-runner.js";
 import type { ModelProvider } from "../providers/provider.js";
-import { applyChanges, ScopeViolationError } from "../repository/changes.js";
+import {
+  applyChanges,
+  normalizeRepoRelativePath,
+  ScopeViolationError,
+} from "../repository/changes.js";
 import { collectScopedRepositoryContext } from "../repository/context.js";
 import {
   collectStepSymbolEdgeContext,
@@ -166,6 +170,7 @@ export async function resumePlanRun(input: {
   note?: string;
   approve?: boolean;
   cleanStep?: boolean;
+  allowPaths?: string[];
   garfRunner?: GarfRunner;
 }): Promise<StepExecutionResult> {
   const currentDepth = assertRecursionDepthAllowed();
@@ -195,7 +200,7 @@ export async function resumePlanRun(input: {
   }
 
   const plan = await loadPlanArtifact(runState.planPath);
-  const orderedSteps = orderPlanSteps(plan.steps);
+  let orderedSteps = orderPlanSteps(plan.steps);
   validateStepOwnedPaths(orderedSteps);
   const currentScopeDigest = computePlanScopeDigest(plan);
 
@@ -225,6 +230,53 @@ export async function resumePlanRun(input: {
   }
 
   const activeIndex = runState.currentStepIndex;
+  const requestedAllowPaths = (input.allowPaths ?? [])
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  let planModified = false;
+
+  if (requestedAllowPaths.length > 0) {
+    if (!input.approve) {
+      throw new Error(
+        `Expanding ownedPaths via --allow-path changes the approved scope of plan "${plan.id}". Re-run with --approve to confirm.`,
+      );
+    }
+    if (activeIndex >= runState.steps.length) {
+      throw new Error(
+        `Cannot apply --allow-path: run "${input.runId}" has no active step remaining.`,
+      );
+    }
+
+    const activeRecord = runState.steps[activeIndex]!;
+    const targetStep = plan.steps.find((step) => step.id === activeRecord.stepId);
+    if (!targetStep) {
+      throw new Error(
+        `Active step "${activeRecord.stepId}" not found in plan "${plan.id}".`,
+      );
+    }
+
+    const existingOwned = targetStep.ownedPaths ?? [];
+    const mergedOwned = [...existingOwned];
+    const seen = new Set(
+      existingOwned.map((item) => normalizeRepoRelativePath(item)),
+    );
+
+    for (const rawPath of requestedAllowPaths) {
+      const normalized = normalizeRepoRelativePath(rawPath);
+      const candidate = normalized.length > 0 ? normalized : rawPath;
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        mergedOwned.push(candidate);
+      }
+    }
+
+    targetStep.ownedPaths = mergedOwned;
+    validateStepOwnedPaths(plan.steps);
+    orderedSteps = orderPlanSteps(plan.steps);
+    runState.approvedScopeDigest = computePlanScopeDigest(plan);
+    planModified = true;
+  }
+
   if (activeIndex < runState.steps.length) {
     const activeRecord = runState.steps[activeIndex]!;
     const trimmedNote = input.note?.trim() ?? "";
@@ -237,7 +289,7 @@ export async function resumePlanRun(input: {
           answer: trimmedNote,
           decidedAt: new Date().toISOString(),
         });
-        await savePlanArtifact(input.config.repositoryPath, plan);
+        planModified = true;
       }
     }
 
@@ -245,6 +297,10 @@ export async function resumePlanRun(input: {
     activeRecord.attempts = 0;
     activeRecord.blockerQuestion = undefined;
     activeRecord.reassessmentRequired = false;
+  }
+
+  if (planModified) {
+    await savePlanArtifact(input.config.repositoryPath, plan);
   }
 
   runState.status = "running";

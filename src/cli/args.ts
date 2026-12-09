@@ -40,6 +40,7 @@ export type ParsedCliCommand =
       note?: string;
       approve: boolean;
       cleanStep: boolean;
+      allowPaths?: string[];
     }
   | { command: "status"; runId?: string; json: boolean }
   | {
@@ -240,6 +241,7 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
     let note: string | undefined;
     let approve = false;
     let cleanStep = false;
+    const allowPaths: string[] = [];
 
     for (let i = 2; i < argv.length; i++) {
       const token = argv[i]!;
@@ -250,12 +252,22 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
         approve = true;
       } else if (token === "--clean-step") {
         cleanStep = true;
+      } else if (token === "--allow-path") {
+        allowPaths.push(takeFlagValue(argv, i, "--allow-path"));
+        i++;
       } else {
         throw new Error(`Unknown flag for resume: ${token}`);
       }
     }
 
-    return { command: "resume", runId, note, approve, cleanStep };
+    return {
+      command: "resume",
+      runId,
+      note,
+      approve,
+      cleanStep,
+      ...(allowPaths.length > 0 ? { allowPaths } : {}),
+    };
   }
 
   const tokens = head === "run" ? argv.slice(1) : argv;

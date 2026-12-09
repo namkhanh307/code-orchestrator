@@ -64,7 +64,7 @@ Rules:
 - If PREVIOUS ATTEMPT FEEDBACK is provided, fix every reported verification error and review finding.
 - REPAIR SPECIALIST MODE: When repairing a failed attempt, diagnose the root cause directly from the verification errors, review findings, change application errors, or scope errors rather than guessing.
 - Never weaken acceptance criteria, delete/skip failing tests, or bypass validation checks to force a green build.
-- Strictly stay within declared ownedPaths; if a fix requires modifying files outside ownedPaths, leave changes empty and return blocker: { reason, question } requesting scope expansion.
+- Strictly stay within declared ownedPaths; if a fix requires modifying files outside declared ownedPaths (or if ownedPaths is empty [] and a file must be written), leave changes empty and return blocker: { reason, question } naming the exact literal repository-relative file or directory path(s) to add via --allow-path (never globs like "*" or "**").
 - When ROOT-CAUSE REASSESSMENT REQUIRED is indicated in PREVIOUS ATTEMPT FEEDBACK, you MUST populate \`rootCauseReassessment\` explaining why earlier attempts failed and how this change addresses the root cause.
 - On retry attempts (when PREVIOUS ATTEMPT FEEDBACK is provided), REPOSITORY CONTEXT reflects the current worktree state; return complete content for files you create or update, and emit explicit "delete" operations for any unwanted files from previous attempts.
 - If a blocking ambiguity makes safe implementation impossible without a human decision, leave changes empty and return blocker: { reason, question }. Do not invent blockers for clear tasks.
@@ -172,6 +172,14 @@ function formatStepContext(stepCtx: StepImplementContext): string {
     lines.push(
       "DECLARED OWNED PATHS (changes outside these paths will be rejected):",
       ...stepCtx.activeStep.ownedPaths.map((p) => `- ${p}`),
+      "",
+    );
+  } else if (
+    Array.isArray(stepCtx.activeStep.ownedPaths) &&
+    stepCtx.activeStep.ownedPaths.length === 0
+  ) {
+    lines.push(
+      "DECLARED OWNED PATHS: none (read-only step — return changes: [] if no file edits are required, or return a blocker requesting exact literal repository-relative path(s) to allow via --allow-path without wildcards).",
       "",
     );
   }

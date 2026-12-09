@@ -13,6 +13,7 @@ import {
   orderPlanSteps,
   rejectPlanArtifact,
   savePlanArtifact,
+  validateStepOwnedPaths,
 } from "../../src/planning/plan-store.js";
 import type { PlanStep, TaskPlan } from "../../src/schemas/plan.js";
 
@@ -181,4 +182,26 @@ test("rejectPlanArtifact deletes valid plans inside .code-orchestrator/plans and
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("validateStepOwnedPaths rejects globs with wildcard guidance and accepts literal directory paths", () => {
+  assert.doesNotThrow(() =>
+    validateStepOwnedPaths([
+      {
+        ...makeStep("discover"),
+        ownedPaths: [".code-orchestrator/discovery"],
+      },
+    ]),
+  );
+
+  assert.throws(
+    () =>
+      validateStepOwnedPaths([
+        {
+          ...makeStep("discover"),
+          ownedPaths: [".code-orchestrator/discovery/**"],
+        },
+      ]),
+    /not globs.*omit wildcards/,
+  );
 });

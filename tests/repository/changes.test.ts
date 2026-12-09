@@ -282,6 +282,41 @@ test("applyChanges rejects directory junctions and enforces ownedPaths atomicall
     );
     await assert.rejects(() => fs.access(path.join(repoRoot, "src", "allowed.ts")));
     await assert.rejects(() => fs.access(path.join(repoRoot, "src", "forbidden.ts")));
+
+    // Explicit empty ownedPaths: [] treats step as read-only and rejects non-empty changes
+    await assert.rejects(
+      () =>
+        applyChanges(
+          repoRoot,
+          {
+            summary: "Unexpected write in read-only step",
+            changes: [
+              {
+                operation: "create",
+                path: "src/unexpected.ts",
+                content: "export const nope = true;\n",
+              },
+            ],
+            validationCommands: [],
+            concerns: [],
+          },
+          { ownedPaths: [] },
+        ),
+      ScopeViolationError,
+    );
+    await assert.rejects(() => fs.access(path.join(repoRoot, "src", "unexpected.ts")));
+
+    // Explicit empty ownedPaths: [] permits empty changes: []
+    await applyChanges(
+      repoRoot,
+      {
+        summary: "Read-only observation",
+        changes: [],
+        validationCommands: [],
+        concerns: [],
+      },
+      { ownedPaths: [] },
+    );
   } finally {
     await fs.rm(tempBase, { recursive: true, force: true });
   }

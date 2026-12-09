@@ -617,4 +617,8 @@ test("bundled co-plan-task and co-investigate skills specify non-conflicting suf
     assert.match(skillContent, /~\/\.code-orchestrator\/config\.json/);
     assert.match(skillContent, /\.code-orchestrator\/workflow\.json/);
   }
+
+  for (const skillContent of [planSkill, runSkill]) {
+    assert.match(skillContent, /--allow-path/);
+  }
 });

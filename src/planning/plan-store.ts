@@ -40,7 +40,7 @@ export function validateStepOwnedPaths(steps: PlanStep[]): void {
       }
       if (/[*?[\]]/.test(rawOwned)) {
         throw new Error(
-          `Step "${step.id}" ownedPaths must be literal repository-relative paths, not globs: "${rawOwned}".`,
+          `Step "${step.id}" ownedPaths must be literal repository-relative file or directory paths, not globs: "${rawOwned}" (for a directory, omit wildcards like "/*" or "/**").`,
         );
       }
       if (path.isAbsolute(rawOwned) || rawOwned.includes(":")) {

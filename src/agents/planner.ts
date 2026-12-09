@@ -129,12 +129,15 @@ Your responsibility is to analyze the task and repository context and
 produce a minimal, executable step-by-step implementation plan.
 
 Rules:
+- Workers executing plan steps are stateless, single-shot agents without file-browsing, shell, database, or browser tools; they can only return structured file edits (changes[]) within ownedPaths based on provided context.
 - Do not write implementation code.
 - Do not invent files that are not needed.
 - Prefer modifying existing patterns over introducing new abstractions.
 - Follow any ACTIVE PLANNER SKILLS contracts while decomposing steps and defining boundaries.
 - Decompose non-trivial work into small, sequentially verifiable steps with explicit dependencies and measurable acceptanceCriteria.
-- Populate ownedPaths with literal repository-relative file or directory paths (no globs or wildcards) and outOfScope when step boundaries are clear.
+- Never emit read-only "discover", "investigate", or "inspect" steps with expectedFiles: [] and ownedPaths: [] (upfront exploration belongs before planning via investigate or clarification). If a step must write an inventory, analysis, or evidence artifact, declare a concrete literal file or directory path in both expectedFiles and ownedPaths (no globs or wildcards like /**).
+- Never emit standalone no-op "verify" or "review" steps with expectedFiles: [] and ownedPaths: []; attach deterministic verifyCommands directly to implementation steps instead (independent step and branch review run automatically).
+- Populate ownedPaths with literal repository-relative file or directory paths (for a directory, use the literal directory path like \`database\` or \`.code-orchestrator/discovery\`, never \`database/**\`) and outOfScope when step boundaries are clear.
 - Populate contextFiles with the small set of read-only reference files (interfaces, types, schemas, direct callers, test helpers) each step needs so workers receive focused context instead of full-repo dumps.
 - Assign step-specific implementer skill names in step.skills (avoid mixing unrelated backend/UI skills across steps) and reviewer skill names in step.reviewSkills or plan.reviewSkills when specialized review skills exist.
 - Scope verifyCommands proportionally to changed behavior and directly affected consumers/contracts rather than running unrelated suites by habit.

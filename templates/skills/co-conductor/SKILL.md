@@ -70,6 +70,7 @@ the human's explicit go.
    - Approve / continue → `code-orchestrator resume <runId> --approve`
    - Approve with a correction → `code-orchestrator resume <runId> --approve --note "<text>"`
    - Answer a blocker → `code-orchestrator resume <runId> --note "<answer>"`
+   - Expand step scope (after explicit approval) → `code-orchestrator resume <runId> --allow-path "<literal-path>" --approve [--note "<text>"]` (literal repo-relative paths, no globs)
    - Discard a broken step → `code-orchestrator resume <runId> --clean-step`
    Always pass `--approve` when resuming from `paused_for_approval` or after a plan
    `scopeDigest` change.
